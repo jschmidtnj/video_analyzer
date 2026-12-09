@@ -50,7 +50,11 @@ def run(
     model: str = typer.Option("gemini-4-hydrogen", "--model", help="Gemini model ID."),
     thinking_level: str = typer.Option("LOW", "--thinking-level", help="Gemini thinking level (LOW/MEDIUM/HIGH)."),
     sample_fps: float = typer.Option(1.0, "--sample-fps", help="Frame sampling rate (fps) for YOLO/metrics."),
-    segment_sec: float = typer.Option(4.0, "--segment-sec", help="Duration of each video segment in seconds."),
+    segment_sec: float = typer.Option(2.0, "--segment-sec", help="Base segment window duration in seconds."),
+    max_segment_sec: float = typer.Option(24.0, "--max-segment-sec", help="Max duration of a merged steady segment."),
+    merge_similarity: float = typer.Option(
+        0.72, "--merge-similarity", help="Visual similarity threshold [0..1] for merging adjacent segments (1.0 disables)."
+    ),
     yolo_model: str = typer.Option("yolo11n.pt", "--yolo-model", help="Ultralytics YOLO model weights."),
     whisper_model: str = typer.Option("base", "--whisper-model", help="faster-whisper model size."),
     skip_vlm: bool = typer.Option(False, "--skip-vlm", help="Skip Gemini API calls (local YOLO + Whisper only)."),
@@ -91,6 +95,8 @@ def run(
         thinking_level=thinking_level,
         sample_fps=sample_fps,
         segment_sec=segment_sec,
+        max_segment_sec=max_segment_sec,
+        merge_similarity=merge_similarity,
         yolo_model=yolo_model,
         whisper_model=whisper_model,
         skip_vlm=skip_vlm,
@@ -99,6 +105,7 @@ def run(
     )
     pipeline = MediaAnalyzerPipeline(cfg)
 
+    analyzed_count = 0
     for idx, item in enumerate(items, start=1):
         out_file = output_path_for(item.source_path, output_dir)
         if out_file.exists() and not overwrite:
@@ -109,7 +116,30 @@ def run(
         result = pipeline.analyze(item)
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
-        console.print(f"  -> Wrote [green]{out_file}[/green]")
+        analyzed_count += 1
+
+        seg_part = f", {len(result.segments)} segs" if result.segments is not None else ""
+        usage_str = ""
+        if pipeline.gemini is not None:
+            u = pipeline.gemini.last_usage
+            cost = u.estimate_cost_usd(model)
+            cost_part = f" | est. ${cost:.4f}" if cost is not None else ""
+            usage_str = (
+                f" [dim]({u.input_tokens:,} in / {u.output_tokens:,} out"
+                f" + {u.thought_tokens:,} thought{seg_part}{cost_part})[/dim]"
+            )
+        console.print(f"  -> Wrote [green]{out_file}[/green]{usage_str}")
+
+    if pipeline.gemini is not None and analyzed_count > 0:
+        tot = pipeline.gemini.total_usage
+        tot_cost = tot.estimate_cost_usd(model)
+        cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
+        console.print(
+            f"\n[bold]Batch usage ({analyzed_count} file(s), {model}):[/bold] "
+            f"{tot.input_tokens:,} input, {tot.output_tokens:,} output, "
+            f"{tot.thought_tokens:,} thought tokens ({tot.calls} API calls) | "
+            f"[bold green]Est. cost: {cost_str}[/bold green]"
+        )
 
 
 if __name__ == "__main__":

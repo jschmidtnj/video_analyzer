@@ -215,22 +215,26 @@ def angular_distance_deg(yaw_a: float, pitch_a: float, yaw_b: float, pitch_b: fl
 
 def make_contact_sheet(
     views_and_frames: list[tuple[ViewSpec, np.ndarray]],
-    tile_w: int = 480,
-    tile_h: int = 360,
+    tile_w: int = 384,
+    tile_h: int = 288,
     header_text: str | None = None,
 ) -> np.ndarray:
-    """Create a labeled 2x2 contact sheet from 4 projected 360-degree views (RGB)."""
+    """Create a labeled 2x2 contact sheet from 4 projected 360-degree views (RGB).
+
+    Default 384x288 tiles produce a 768x576 grid (768x604 with header) that fits
+    cleanly within a single 768x768 Gemini vision tile.
+    """
     labeled_tiles: list[np.ndarray] = []
     for view, frame in views_and_frames[:4]:
         tile = cv2.resize(frame, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-        # Draw dark label banner in top-left of each tile
-        cv2.rectangle(tile, (0, 0), (220, 30), (15, 15, 15), -1)
+        banner_w = min(tile_w, 185)
+        cv2.rectangle(tile, (0, 0), (banner_w, 24), (15, 15, 15), -1)
         cv2.putText(
             tile,
             view.name,
-            (8, 21),
+            (6, 17),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
+            0.48,
             (255, 255, 255),
             1,
             cv2.LINE_AA,
@@ -245,13 +249,13 @@ def make_contact_sheet(
     grid = np.vstack([top, bot])
 
     if header_text:
-        bar = np.zeros((34, grid.shape[1], 3), dtype=np.uint8)
+        bar = np.zeros((28, grid.shape[1], 3), dtype=np.uint8)
         cv2.putText(
             bar,
             header_text,
-            (10, 24),
+            (8, 19),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
+            0.52,
             (240, 240, 240),
             1,
             cv2.LINE_AA,

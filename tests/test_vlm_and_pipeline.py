@@ -17,7 +17,7 @@ from video_analyzer.pipeline import (
     _dedup_segment_objects,
     _transcript_for_window,
 )
-from video_analyzer.schemas import DetectedObject, MediaAnalysis
+from video_analyzer.schemas import DetectedObject, MediaAnalysis, ObjectPosition
 from video_analyzer.vlm import (
     VlmObject360,
     VlmObjectFlat,
@@ -29,9 +29,17 @@ from video_analyzer.vlm import (
 
 def test_merge_360_objects_enriches_and_corrects_false_positives():
     yolo_objs = [
-        DetectedObject(label="person", yaw=2.0, pitch=-8.0, w=50.0, h=70.0, confidence=0.92, times=[0.0, 1.0]),
+        DetectedObject(
+            label="person",
+            confidence=0.92,
+            positions=[ObjectPosition(start=0.0, end=4.0, yaw=2.0, pitch=-8.0, w=50.0, h=70.0)],
+        ),
         # YOLO misclassified a distant pedestrian as "horse"
-        DetectedObject(label="horse", yaw=114.2, pitch=1.1, w=5.6, h=12.9, confidence=0.50),
+        DetectedObject(
+            label="horse",
+            confidence=0.50,
+            positions=[ObjectPosition(start=0.0, end=2.0, yaw=114.2, pitch=1.1, w=5.6, h=12.9)],
+        ),
     ]
     vlm_objs = [
         VlmObject360(
@@ -62,44 +70,61 @@ def test_merge_360_objects_enriches_and_corrects_false_positives():
         ),
     ]
 
-    merged = merge_360_objects(yolo_objs, vlm_objs)
+    merged = merge_360_objects(yolo_objs, vlm_objs, seg_window=(0.0, 4.0))
     assert len(merged) == 3
     labels = [o.label for o in merged]
     assert "horse" not in labels
     assert labels == ["person", "person", "city skyline"]
-    # First person should retain YOLO's tight coordinates and timestamps
-    assert merged[0].yaw == 2.0
-    assert merged[0].times == [0.0, 1.0]
+    # First person should retain YOLO's tracked position spans
+    assert merged[0].positions is not None
+    assert merged[0].positions[0].yaw == 2.0
+    assert (merged[0].positions[0].start, merged[0].positions[0].end) == (0.0, 4.0)
     assert merged[0].description == "Man in black shirt"
+    # VLM-only landmark gets a position span covering the segment
+    assert merged[2].positions is not None
+    assert (merged[2].positions[0].start, merged[2].positions[0].end) == (0.0, 4.0)
 
 
 def test_merge_flat_objects_matches_and_preserves_boxes():
     yolo_objs = [
-        DetectedObject(label="dog", bbox=[0.1, 0.2, 0.3, 0.5], confidence=0.88, times=[1.0]),
+        DetectedObject(
+            label="dog",
+            confidence=0.88,
+            positions=[ObjectPosition(start=0.0, end=2.0, bbox=[0.1, 0.2, 0.3, 0.5])],
+        ),
     ]
     vlm_objs = [
         VlmObjectFlat(label="dog", description="Golden retriever running", x_min=0.11, y_min=0.21, x_max=0.31, y_max=0.49),
         VlmObjectFlat(label="ocean", description="Blue waves in background", x_min=0.0, y_min=0.0, x_max=1.0, y_max=0.4),
     ]
 
-    merged = merge_flat_objects(yolo_objs, vlm_objs)
+    merged = merge_flat_objects(yolo_objs, vlm_objs, seg_window=(0.0, 4.0))
     assert len(merged) == 2
-    assert merged[0].bbox == [0.1, 0.2, 0.3, 0.5]
+    assert merged[0].positions is not None
+    assert merged[0].positions[0].bbox == [0.1, 0.2, 0.3, 0.5]
     assert merged[0].description == "Golden retriever running"
-    assert merged[0].times == [1.0]
     assert merged[1].label == "ocean"
+    assert merged[1].positions is not None
 
 
-def test_dedup_segment_objects_collects_timestamps():
-    o1 = DetectedObject(label="person", yaw=10.0, pitch=0.0, w=20.0, h=40.0, confidence=0.7)
-    o2 = DetectedObject(label="person", yaw=14.0, pitch=1.0, w=22.0, h=42.0, confidence=0.9)
-    o3 = DetectedObject(label="car", yaw=-90.0, pitch=-5.0, w=30.0, h=20.0, confidence=0.8)
+def test_dedup_segment_objects_tracks_and_compresses_positions():
+    # Person stays near yaw=10 for t=0..1, then walks to yaw=30 for t=2..3
+    o0 = DetectedObject(label="person", yaw=10.0, pitch=0.0, w=20.0, h=40.0, confidence=0.7)
+    o1 = DetectedObject(label="person", yaw=13.0, pitch=1.0, w=22.0, h=42.0, confidence=0.9)
+    o2 = DetectedObject(label="person", yaw=30.0, pitch=0.0, w=20.0, h=40.0, confidence=0.85)
+    o3 = DetectedObject(label="person", yaw=32.0, pitch=0.0, w=20.0, h=40.0, confidence=0.88)
+    car = DetectedObject(label="car", yaw=-90.0, pitch=-5.0, w=30.0, h=20.0, confidence=0.8)
 
-    deduped = _dedup_segment_objects([(0.0, o1), (1.0, o2), (2.0, o3)], is_360=True)
+    deduped = _dedup_segment_objects([(0.0, o0), (1.0, o1), (2.0, o2), (3.0, o3), (2.0, car)], is_360=True)
     assert len(deduped) == 2
     person = next(o for o in deduped if o.label == "person")
-    assert person.yaw == 14.0  # kept higher confidence detection
-    assert person.times == [0.0, 1.0]
+    assert person.positions is not None
+    # Two compressed time-location spans for the moving person
+    assert len(person.positions) == 2
+    assert (person.positions[0].start, person.positions[0].end) == (0.0, 1.0)
+    assert (person.positions[1].start, person.positions[1].end) == (2.0, 3.0)
+    assert person.positions[0].yaw is not None and 10.0 <= person.positions[0].yaw <= 13.0
+    assert person.positions[1].yaw is not None and 30.0 <= person.positions[1].yaw <= 32.0
 
 
 def test_transcript_for_window():
@@ -259,5 +284,80 @@ def test_cli_skip_and_limit_batching(tmp_path: Path, monkeypatch):
     assert (tmp_path / "b_analysis.json").exists()
     assert (tmp_path / "c_analysis.json").exists()
     assert not (tmp_path / "d_analysis.json").exists()
+
+
+def test_token_usage_recording_and_cost_estimate():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from video_analyzer.vlm import TokenUsage
+
+    usage = TokenUsage()
+    resp = SimpleNamespace(
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=100_000,
+            candidates_token_count=10_000,
+            thoughts_token_count=10_000,
+        )
+    )
+    usage.record_response(resp)
+    assert usage.calls == 1
+    assert usage.input_tokens == 100_000
+    assert usage.output_tokens == 10_000
+    assert usage.thought_tokens == 10_000
+    # 0.1M * $1.50 + 0.02M * $7.50 = $0.15 + $0.15 = $0.30
+    assert usage.estimate_cost_usd("gemini-4-hydrogen") == pytest.approx(0.30, abs=1e-6)
+    assert usage.estimate_cost_usd("unknown-model") is None
+
+
+def test_merge_similar_segments_collapses_steady_and_splits_changes():
+    from video_analyzer.pipeline import _SegmentAccumulator, merge_similar_segments
+
+    blue = np.full((120, 160, 3), (20, 80, 220), dtype=np.uint8)
+    red = np.full((120, 160, 3), (220, 30, 20), dtype=np.uint8)
+    person = DetectedObject(label="person", yaw=0.0, pitch=0.0, w=20.0, h=40.0, confidence=0.9)
+    car = DetectedObject(label="car", yaw=90.0, pitch=0.0, w=30.0, h=20.0, confidence=0.8)
+
+    accs = [
+        _SegmentAccumulator(0, 0.0, 2.0, [0.1], [0.5], 0.5, blue, [(0.0, person)]),
+        # Visually + YOLO identical -> should merge into [0.0, 4.0]
+        _SegmentAccumulator(1, 2.0, 4.0, [0.2], [0.7], 0.7, blue, [(2.0, person)]),
+        # Visually same, but new YOLO class ("car") appears -> should split
+        _SegmentAccumulator(2, 4.0, 6.0, [0.2], [0.6], 0.6, blue, [(4.0, person), (4.0, car)]),
+        # Visual scene completely changes (red) -> should split
+        _SegmentAccumulator(3, 6.0, 8.0, [0.5], [0.8], 0.8, red, [(6.0, person), (6.0, car)]),
+    ]
+
+    merged = merge_similar_segments(accs, transcript_chunks=[], is_360=True, max_segment_sec=24.0, similarity_threshold=0.85)
+    assert len(merged) == 3
+    assert (merged[0].start_sec, merged[0].end_sec) == (0.0, 4.0)
+    assert (merged[1].start_sec, merged[1].end_sec) == (4.0, 6.0)
+    assert (merged[2].start_sec, merged[2].end_sec) == (6.0, 8.0)
+
+
+def test_gemini_call_with_retry_recovers_from_transient_error():
+    from types import SimpleNamespace
+
+    from video_analyzer.vlm import GeminiAnalyzer, VlmPhotoFlat
+
+    analyzer = GeminiAnalyzer(api_key="test-key")
+    ok_resp = SimpleNamespace(
+        text="{}",
+        usage_metadata=SimpleNamespace(prompt_token_count=10, candidates_token_count=5, thoughts_token_count=0),
+    )
+    analyzer.client = MagicMock()
+    analyzer.client.models.generate_content.side_effect = [
+        ConnectionError("transient network error"),
+        ok_resp,
+    ]
+
+    resp = analyzer._call_with_retry(["hello"], VlmPhotoFlat, max_retries=2, base_delay_sec=0.0)
+    assert resp is ok_resp
+    assert analyzer.client.models.generate_content.call_count == 2
+    assert analyzer.total_usage.calls == 1
+
+
+
 
 

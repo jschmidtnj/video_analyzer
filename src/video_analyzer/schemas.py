@@ -10,27 +10,39 @@ from pydantic import BaseModel, Field
 MediaType = Literal["video_360", "video_flat", "photo_360", "photo_flat"]
 
 
-class DetectedObject(BaseModel):
-    """An observed person, object, or notable landmark in a shot.
+class ObjectPosition(BaseModel):
+    """An object's location over a time span within a video segment.
 
-    360-degree media populates (yaw, pitch, w, h) in degrees:
-      yaw: [-180, 180] (0=front, +90=right, -90=left, +-180=back)
-      pitch: [-90, 90] (0=horizon, +90=up, -90=down)
-      w, h: angular width and height in degrees
+    360-degree media populates (yaw, pitch, w, h) in degrees.
     Flat 2D media populates bbox: [x_min, y_min, x_max, y_max] normalized to [0, 1].
     """
 
-    label: str
-    description: Optional[str] = None
-    # 360-degree spherical coordinates (degrees)
+    start: float
+    end: float
     yaw: Optional[float] = None
     pitch: Optional[float] = None
     w: Optional[float] = None
     h: Optional[float] = None
-    # Flat 2D normalized bounding box [x_min, y_min, x_max, y_max]
     bbox: Optional[list[float]] = None
-    # Timestamps (sec) when observed within a video segment
-    times: Optional[list[float]] = None
+
+
+class DetectedObject(BaseModel):
+    """An observed person, object, or notable landmark in a shot.
+
+    Photos populate direct location fields (yaw/pitch/w/h or bbox).
+    Video segments populate `positions` grouping each time span with its location.
+    """
+
+    label: str
+    description: Optional[str] = None
+    # Direct location (used for still photos and intermediate per-frame YOLO detections)
+    yaw: Optional[float] = None
+    pitch: Optional[float] = None
+    w: Optional[float] = None
+    h: Optional[float] = None
+    bbox: Optional[list[float]] = None
+    # Time-grouped locations (used for video segments)
+    positions: Optional[list[ObjectPosition]] = None
     # Internal confidence used during YOLO dedup/merging (excluded from final JSON)
     confidence: Optional[float] = Field(default=None, exclude=True)
 

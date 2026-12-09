@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import io
 import json
 import os
+import time
 from typing import Optional
 
 import numpy as np
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from video_analyzer.schemas import DetectedObject
+from video_analyzer.schemas import DetectedObject, ObjectPosition
 
 
 # --- Internal Pydantic schemas for Gemini structured JSON output ---
@@ -101,10 +104,53 @@ def _rgb_to_jpeg_bytes(rgb: np.ndarray, quality: int = 82) -> bytes:
 
 
 _SYSTEM_INSTRUCTION = (
-    "You are an objective visual scene observer producing structured factual metadata for a video library. "
-    "Describe ONLY what is visibly present and happening. "
+    "You are an objective visual scene observer producing concise, structured factual metadata for a video library. "
+    "Describe ONLY what is visibly present and happening in 1-2 short sentences per segment. "
+    "Include at most the 6 most prominent people, objects, or landmarks per segment (omit minor background clutter). "
     "Do NOT recommend shots, camera angles, framing, zoom levels, cuts, or editing decisions."
 )
+
+
+# Standard per-1M token pricing (input_usd, output_usd)
+MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-3.8-flash": (0.30, 2.50),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+}
+
+
+@dataclass
+class TokenUsage:
+    """Tracks Gemini API token consumption and estimates cost."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    thought_tokens: int = 0
+    calls: int = 0
+
+    def add(self, other: "TokenUsage") -> None:
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.thought_tokens += other.thought_tokens
+        self.calls += other.calls
+
+    def record_response(self, resp) -> None:
+        meta = getattr(resp, "usage_metadata", None)
+        self.calls += 1
+        if meta is None:
+            return
+        self.input_tokens += int(getattr(meta, "prompt_token_count", 0) or 0)
+        self.output_tokens += int(getattr(meta, "candidates_token_count", 0) or 0)
+        self.thought_tokens += int(getattr(meta, "thoughts_token_count", 0) or 0)
+
+    def estimate_cost_usd(self, model: str) -> Optional[float]:
+        pricing = MODEL_PRICING_PER_M.get(model)
+        if pricing is None:
+            return None
+        in_rate, out_rate = pricing
+        billed_out = self.output_tokens + self.thought_tokens
+        return (self.input_tokens / 1_000_000.0) * in_rate + (billed_out / 1_000_000.0) * out_rate
 
 
 class GeminiAnalyzer:
@@ -122,6 +168,45 @@ class GeminiAnalyzer:
         self.client = genai.Client(api_key=key)
         self.model = model
         self.thinking_level = thinking_level
+        self.last_usage = TokenUsage()
+        self.total_usage = TokenUsage()
+
+    def reset_last_usage(self) -> None:
+        self.last_usage = TokenUsage()
+
+    def _track(self, resp) -> None:
+        self.last_usage.record_response(resp)
+        self.total_usage.record_response(resp)
+
+    def _call_with_retry(
+        self,
+        contents: list,
+        schema: type[BaseModel],
+        max_retries: int = 3,
+        base_delay_sec: float = 2.0,
+    ):
+        """Call Gemini generate_content with exponential backoff on transient API errors."""
+        last_err: Optional[Exception] = None
+        for attempt in range(max_retries + 1):
+            try:
+                resp = self.client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=self._config(schema),
+                )
+                self._track(resp)
+                return resp
+            except (genai_errors.APIError, ConnectionError, TimeoutError) as exc:
+                last_err = exc
+                status = getattr(exc, "code", None)
+                # Do not retry non-transient 4xx client errors (except 429 rate limit)
+                if isinstance(status, int) and 400 <= status < 500 and status != 429:
+                    raise
+                if attempt >= max_retries:
+                    raise
+                time.sleep(base_delay_sec * (2**attempt))
+        assert last_err is not None
+        raise last_err
 
     def _config(self, schema: type[BaseModel]) -> types.GenerateContentConfig:
         cfg_kwargs: dict = {
@@ -165,11 +250,7 @@ class GeminiAnalyzer:
                 )
             )
 
-        resp = self.client.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=self._config(VlmVideoBatch360),
-        )
+        resp = self._call_with_retry(contents, VlmVideoBatch360)
         return VlmVideoBatch360.model_validate_json(resp.text)
 
     def describe_video_flat(
@@ -199,11 +280,7 @@ class GeminiAnalyzer:
                 )
             )
 
-        resp = self.client.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=self._config(VlmVideoBatchFlat),
-        )
+        resp = self._call_with_retry(contents, VlmVideoBatchFlat)
         return VlmVideoBatchFlat.model_validate_json(resp.text)
 
     def describe_photo_360(
@@ -229,11 +306,7 @@ class GeminiAnalyzer:
                 mime_type="image/jpeg",
             ),
         ]
-        resp = self.client.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=self._config(VlmPhoto360),
-        )
+        resp = self._call_with_retry(contents, VlmPhoto360)
         return VlmPhoto360.model_validate_json(resp.text)
 
     def describe_photo_flat(
@@ -257,19 +330,39 @@ class GeminiAnalyzer:
                 mime_type="image/jpeg",
             ),
         ]
-        resp = self.client.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=self._config(VlmPhotoFlat),
-        )
+        resp = self._call_with_retry(contents, VlmPhotoFlat)
         return VlmPhotoFlat.model_validate_json(resp.text)
+
+
+def _obj_ref_360(o: DetectedObject) -> Optional[tuple[float, float]]:
+    if o.yaw is not None and o.pitch is not None:
+        return (o.yaw, o.pitch)
+    if o.positions:
+        p = o.positions[0]
+        if p.yaw is not None and p.pitch is not None:
+            return (p.yaw, p.pitch)
+    return None
+
+
+def _obj_ref_flat(o: DetectedObject) -> Optional[list[float]]:
+    if o.bbox is not None:
+        return o.bbox
+    if o.positions and o.positions[0].bbox is not None:
+        return o.positions[0].bbox
+    return None
 
 
 def merge_360_objects(
     yolo_objs: list[DetectedObject],
     vlm_objs: list[VlmObject360],
+    seg_window: Optional[tuple[float, float]] = None,
 ) -> list[DetectedObject]:
-    """Combine YOLO spherical detections with VLM-enriched/additional 360-degree objects."""
+    """Combine YOLO spherical detections with VLM-enriched/additional 360-degree objects.
+
+    When `seg_window=(start, end)` is provided (video segments), outputs time-grouped
+    `positions` on each object. When `seg_window is None` (photos), outputs direct
+    `yaw/pitch/w/h` fields.
+    """
     from video_analyzer.projection import angular_distance_deg
 
     merged: list[DetectedObject] = []
@@ -284,9 +377,12 @@ def merge_360_objects(
         best_idx = None
         best_dist = 25.0
         for i, y in enumerate(yolo_objs):
-            if i in used_yolo or y.yaw is None or y.pitch is None:
+            if i in used_yolo:
                 continue
-            d = angular_distance_deg(y.yaw, y.pitch, v_yaw, v_pitch)
+            ref = _obj_ref_360(y)
+            if ref is None:
+                continue
+            d = angular_distance_deg(ref[0], ref[1], v_yaw, v_pitch)
             label_match = y.label.lower() in v.label.lower() or v.label.lower() in y.label.lower()
             if (d < best_dist and label_match) or d < 8.0:
                 best_dist = d
@@ -295,28 +391,64 @@ def merge_360_objects(
         if best_idx is not None:
             used_yolo.add(best_idx)
             y = yolo_objs[best_idx]
-            merged.append(
-                DetectedObject(
-                    label=v.label,
-                    description=v.description,
-                    yaw=y.yaw,
-                    pitch=y.pitch,
-                    w=y.w,
-                    h=y.h,
-                    times=y.times,
+            if seg_window is not None:
+                positions = y.positions or [
+                    ObjectPosition(
+                        start=seg_window[0],
+                        end=seg_window[1],
+                        yaw=y.yaw,
+                        pitch=y.pitch,
+                        w=y.w,
+                        h=y.h,
+                    )
+                ]
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        positions=positions,
+                    )
                 )
-            )
+            else:
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        yaw=y.yaw,
+                        pitch=y.pitch,
+                        w=y.w,
+                        h=y.h,
+                    )
+                )
         else:
-            merged.append(
-                DetectedObject(
-                    label=v.label,
-                    description=v.description,
-                    yaw=v_yaw,
-                    pitch=v_pitch,
-                    w=v_w,
-                    h=v_h,
+            if seg_window is not None:
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        positions=[
+                            ObjectPosition(
+                                start=seg_window[0],
+                                end=seg_window[1],
+                                yaw=v_yaw,
+                                pitch=v_pitch,
+                                w=v_w,
+                                h=v_h,
+                            )
+                        ],
+                    )
                 )
-            )
+            else:
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        yaw=v_yaw,
+                        pitch=v_pitch,
+                        w=v_w,
+                        h=v_h,
+                    )
+                )
 
     for i, y in enumerate(yolo_objs):
         if i not in used_yolo:
@@ -328,6 +460,7 @@ def merge_360_objects(
 def merge_flat_objects(
     yolo_objs: list[DetectedObject],
     vlm_objs: list[VlmObjectFlat],
+    seg_window: Optional[tuple[float, float]] = None,
 ) -> list[DetectedObject]:
     """Combine YOLO 2D boxes with VLM-enriched/additional flat objects."""
     merged: list[DetectedObject] = []
@@ -346,10 +479,13 @@ def merge_flat_objects(
         vcy = 0.5 * (v_box[1] + v_box[3])
 
         for i, y in enumerate(yolo_objs):
-            if i in used_yolo or y.bbox is None:
+            if i in used_yolo:
                 continue
-            ycx = 0.5 * (y.bbox[0] + y.bbox[2])
-            ycy = 0.5 * (y.bbox[1] + y.bbox[3])
+            y_box = _obj_ref_flat(y)
+            if y_box is None:
+                continue
+            ycx = 0.5 * (y_box[0] + y_box[2])
+            ycy = 0.5 * (y_box[1] + y_box[3])
             dist = float(np.hypot(vcx - ycx, vcy - ycy))
             label_match = y.label.lower() in v.label.lower() or v.label.lower() in y.label.lower()
             if (dist < best_dist and label_match) or dist < 0.06:
@@ -359,22 +495,44 @@ def merge_flat_objects(
         if best_idx is not None:
             used_yolo.add(best_idx)
             y = yolo_objs[best_idx]
-            merged.append(
-                DetectedObject(
-                    label=v.label,
-                    description=v.description,
-                    bbox=y.bbox,
-                    times=y.times,
+            if seg_window is not None:
+                positions = y.positions or [
+                    ObjectPosition(start=seg_window[0], end=seg_window[1], bbox=y.bbox)
+                ]
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        positions=positions,
+                    )
                 )
-            )
+            else:
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        bbox=y.bbox,
+                    )
+                )
         else:
-            merged.append(
-                DetectedObject(
-                    label=v.label,
-                    description=v.description,
-                    bbox=v_box,
+            if seg_window is not None:
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        positions=[
+                            ObjectPosition(start=seg_window[0], end=seg_window[1], bbox=v_box)
+                        ],
+                    )
                 )
-            )
+            else:
+                merged.append(
+                    DetectedObject(
+                        label=v.label,
+                        description=v.description,
+                        bbox=v_box,
+                    )
+                )
 
     for i, y in enumerate(yolo_objs):
         if i not in used_yolo:

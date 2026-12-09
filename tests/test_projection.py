@@ -82,4 +82,4 @@ def test_make_contact_sheet_dimensions():
     assert sheet_no_hdr.shape == (240, 320, 3)
 
     sheet_with_hdr = make_contact_sheet(views, tile_w=160, tile_h=120, header_text="test")
-    assert sheet_with_hdr.shape == (274, 320, 3)
+    assert sheet_with_hdr.shape == (268, 320, 3)

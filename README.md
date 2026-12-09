@@ -30,8 +30,48 @@ poetry run analyze-media data/hawaii_videos
 Useful flags:
 - `--output-dir output` — write JSON files to a separate directory instead of alongside input files
 - `--skip 10 --limit 10` — run in smaller batches (skip first N items, process at most M)
-- `--segment-sec 4.0` — segment window length in seconds
+- `--segment-sec 2.0` — base segment window in seconds (default: `2.0`)
+- `--max-segment-sec 24.0` — max duration of a merged steady segment (default: `24.0`)
+- `--merge-similarity 0.72` — visual similarity threshold `[0..1]` for merging adjacent segments (`1.0` disables merging)
 - `--sample-fps 1.0` — frame sampling rate for YOLO & motion metrics
 - `--save-debug-sheets debug_sheets` — save dewarped 2×2 contact sheets to verify projection
 - `--skip-vlm` — run local YOLO + Whisper only (zero API cost)
 - `--overwrite` — re-analyze files that already have an `_analysis.json`
+
+## Output Format (Example)
+
+360° videos use spherical coordinates (`yaw` in `[-180, 180]`, `pitch` in `[-90, 90]`, angular `w`/`h` in degrees) grouped by time span under `positions`. Flat videos use normalized 2D `bbox: [x_min, y_min, x_max, y_max]`. Still photos omit `segments` and place coordinates directly on each object.
+
+```json
+{
+  "file": "VID_20261204_211725_00_009.insv",
+  "proxy_file": "LRV_20261204_211725_01_009.lrv",
+  "type": "video_360",
+  "resolution": [1664, 832],
+  "duration": 40.91,
+  "fps": 29.97,
+  "summary": "Two passengers ride on a city bus passing palm trees and buildings.",
+  "tags": ["bus", "passengers", "city"],
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 12.0,
+      "description": "A man and woman sit side by side inside the bus as it moves past trees.",
+      "lighting": "daylight",
+      "motion": 0.31,
+      "sharpness": 0.62,
+      "audio": { "energy": 0.54, "sounds": ["engine hum", "conversation"] },
+      "objects": [
+        {
+          "label": "person",
+          "description": "Young man in a white t-shirt seated in the foreground.",
+          "positions": [
+            { "start": 0.0, "end": 6.0, "yaw": 10.5, "pitch": -8.0, "w": 45.0, "h": 65.0 },
+            { "start": 7.0, "end": 12.0, "yaw": 24.0, "pitch": -7.0, "w": 44.0, "h": 64.0 }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```

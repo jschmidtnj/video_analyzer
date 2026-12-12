@@ -181,6 +181,8 @@ def test_pipeline_flat_photo_with_mocked_yolo_and_vlm(tmp_path: Path):
     pipeline.gemini = MagicMock()
     pipeline.gemini.describe_photo_flat.return_value = VlmPhotoFlat(
         overall_description="A person standing at sunset.",
+        activity="watching sunset",
+        camera_mount="handheld",
         environment="Beach",
         lighting="sunset",
         tags=["sunset", "beach"],
@@ -188,6 +190,7 @@ def test_pipeline_flat_photo_with_mocked_yolo_and_vlm(tmp_path: Path):
             VlmObjectFlat(
                 label="person",
                 description="Person in silhouette",
+                facing_camera=True,
                 x_min=0.2,
                 y_min=0.2,
                 x_max=0.4,
@@ -207,8 +210,12 @@ def test_pipeline_flat_photo_with_mocked_yolo_and_vlm(tmp_path: Path):
     assert res.type == "photo_flat"
     assert res.resolution == [160, 120]
     assert res.summary == "A person standing at sunset."
+    assert res.activity == "watching sunset"
+    assert res.camera_mount == "handheld"
+    assert res.brightness is not None
     assert res.objects is not None and len(res.objects) == 1
     assert res.objects[0].description == "Person in silhouette"
+    assert res.objects[0].facing_camera is True
 
 
 def test_cli_defaults_to_same_folder_and_skips_existing(tmp_path: Path, monkeypatch):
@@ -410,6 +417,8 @@ def test_batch_jsonl_prepare_parse_and_finalize(tmp_path: Path):
     fake_model_json = json.dumps(
         {
             "overall_description": "A red flower in a pot.",
+            "activity": "still life",
+            "camera_mount": "handheld",
             "environment": "Indoor table",
             "lighting": "daylight",
             "tags": ["flower", "indoor"],
@@ -461,6 +470,73 @@ def test_batch_jsonl_prepare_parse_and_finalize(tmp_path: Path):
     assert final.file == "flower.jpg"
     assert final.summary == "A red flower in a pot."
     assert final.objects is not None and final.objects[0].description == "Red blooming flower in terracotta pot"
+
+
+def test_cli_resume_batch_writes_outputs_and_cleans_checkpoint(tmp_path: Path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from video_analyzer.cli import app
+    from video_analyzer.pipeline import BatchJobState, PreparedBatchItem
+    from video_analyzer.vlm import TokenUsage
+
+    out_file = tmp_path / "flower_analysis.json"
+    state_file = tmp_path / "batches_test123.json"
+    state = BatchJobState(
+        job_name="batches/test123",
+        model="gemini-4-hydrogen",
+        items=[
+            PreparedBatchItem(
+                clip_id="flower",
+                media_type="photo_flat",
+                source_path=str(tmp_path / "flower.jpg"),
+                out_file=str(out_file),
+                is_360=False,
+                is_photo=True,
+                resolution=[80, 64],
+                request_keys=["flower::photo"],
+                captured_at="2026-12-06T12:00:00",
+                photo_sharpness=0.8,
+                photo_brightness=0.6,
+                photo_yolo=[],
+            )
+        ],
+    )
+    state_file.write_text(state.model_dump_json(indent=2), encoding="utf-8")
+
+    fake_json = json.dumps(
+        {
+            "overall_description": "A blooming hibiscus flower.",
+            "activity": "nature photography",
+            "camera_mount": "handheld",
+            "environment": "Garden",
+            "lighting": "daylight",
+            "tags": ["hibiscus"],
+            "objects": [],
+        }
+    )
+
+    class FakeGemini:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def poll_and_download_batch(self, job_name, poll_interval_sec=15.0, on_poll=None):
+            assert job_name == "batches/test123"
+            if on_poll:
+                on_poll(job_name, "JOB_STATE_SUCCEEDED")
+            return ({"flower::photo": fake_json}, TokenUsage(input_tokens=500, output_tokens=100, calls=1))
+
+    monkeypatch.setattr("video_analyzer.cli.GeminiAnalyzer", FakeGemini)
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["--resume-batch", str(state_file)])
+    assert res.exit_code == 0, res.output
+    assert out_file.exists()
+    assert not state_file.exists()  # checkpoint cleaned up after success
+    written = json.loads(out_file.read_text(encoding="utf-8"))
+    assert written["file"] == "flower.jpg"
+    assert written["captured_at"] == "2026-12-06T12:00:00"
+    assert written["activity"] == "nature photography"
+
 
 
 

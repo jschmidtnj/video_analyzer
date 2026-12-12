@@ -9,9 +9,11 @@ import numpy as np
 
 from video_analyzer.detectors import (
     YoloDetector,
+    compute_brightness,
     compute_motion,
     compute_rms_energy,
     compute_sharpness,
+    compute_stability,
 )
 from video_analyzer.projection import DEFAULT_360_VIEWS
 
@@ -33,6 +35,17 @@ def test_compute_motion_behavior():
     assert compute_motion(None, frame_a) == 0.0
     assert compute_motion(frame_a, frame_a) == 0.0
     assert compute_motion(frame_a, frame_b) > 0.9
+
+
+def test_compute_brightness_and_stability():
+    dark = np.zeros((64, 64, 3), dtype=np.uint8)
+    bright = np.full((64, 64, 3), 255, dtype=np.uint8)
+    assert compute_brightness(dark) == 0.0
+    assert compute_brightness(bright) == 1.0
+
+    # Smooth constant motion should score high stability; oscillating jitter should score low
+    assert compute_stability([0.4, 0.4, 0.4, 0.4]) == 1.0
+    assert compute_stability([0.05, 0.85, 0.1, 0.9, 0.05]) < 0.25
 
 
 def test_compute_rms_energy():

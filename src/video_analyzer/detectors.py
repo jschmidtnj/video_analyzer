@@ -184,6 +184,26 @@ def compute_motion(prev_rgb: Optional[np.ndarray], curr_rgb: np.ndarray) -> floa
     return round(max(0.0, min(1.0, score)), 3)
 
 
+def compute_brightness(rgb_frame: np.ndarray) -> float:
+    """Normalized mean luminance in [0.0, 1.0] (0=pitch black, 1=pure white)."""
+    gray = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2GRAY)
+    return round(max(0.0, min(1.0, float(np.mean(gray)) / 255.0)), 3)
+
+
+def compute_stability(motion_values: list[float]) -> float:
+    """Camera stability score in [0.0, 1.0] (1.0=steady/smooth, 0.0=jerky/shaky).
+
+    Measures high-frequency motion jitter (mean absolute change between consecutive
+    motion readings) rather than steady motion, so smooth cruising stays high.
+    """
+    if len(motion_values) <= 1:
+        return 1.0
+    diffs = np.abs(np.diff(np.asarray(motion_values, dtype=np.float32)))
+    jitter = float(np.mean(diffs))
+    score = float(np.exp(-jitter / 0.25))
+    return round(max(0.0, min(1.0, score)), 3)
+
+
 def compute_rms_energy(
     audio_16k: Optional[np.ndarray],
     start_sec: float,

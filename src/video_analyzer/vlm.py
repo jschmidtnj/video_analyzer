@@ -28,6 +28,9 @@ from video_analyzer.schemas import DetectedObject, ObjectPosition
 class VlmObject360(BaseModel):
     label: str = Field(..., description="Short object/subject label, e.g. 'person', 'waterfall', 'surfboard'.")
     description: str = Field(..., description="Objective visual description of appearance and action/state.")
+    facing_camera: Optional[bool] = Field(
+        default=None, description="For people only: true if facing/looking toward the camera, false if looking away. Omit for non-people."
+    )
     yaw_deg: float = Field(..., description="Horizontal angle [-180, 180]: 0=FRONT, +90=RIGHT, 180=BACK, -90=LEFT.")
     pitch_deg: float = Field(..., description="Vertical angle [-90, 90]: 0=horizon, +90=up, -90=down.")
     angular_width_deg: float = Field(..., description="Estimated horizontal angular width in degrees.")
@@ -37,6 +40,9 @@ class VlmObject360(BaseModel):
 class VlmObjectFlat(BaseModel):
     label: str = Field(..., description="Short object/subject label.")
     description: str = Field(..., description="Objective visual description of appearance and action/state.")
+    facing_camera: Optional[bool] = Field(
+        default=None, description="For people only: true if facing/looking toward the camera, false if looking away. Omit for non-people."
+    )
     x_min: float = Field(..., description="Normalized left edge [0.0, 1.0].")
     y_min: float = Field(..., description="Normalized top edge [0.0, 1.0].")
     x_max: float = Field(..., description="Normalized right edge [0.0, 1.0].")
@@ -72,6 +78,10 @@ class VlmSegmentFlat(BaseModel):
 
 class VlmVideoBatch360(BaseModel):
     overall_description: str
+    activity: str = Field(..., description="Short objective primary activity, e.g. 'riding bus', 'hiking', 'driving', 'coastal walk'.")
+    camera_mount: str = Field(
+        ..., description="Observed camera setup, e.g. 'handheld', 'selfie_stick', 'vehicle', 'static', 'underwater'."
+    )
     environment: str
     tags: list[str] = Field(default_factory=list)
     segments: list[VlmSegment360]
@@ -79,6 +89,10 @@ class VlmVideoBatch360(BaseModel):
 
 class VlmVideoBatchFlat(BaseModel):
     overall_description: str
+    activity: str = Field(..., description="Short objective primary activity.")
+    camera_mount: str = Field(
+        ..., description="Observed camera setup, e.g. 'handheld', 'selfie_stick', 'vehicle', 'static', 'underwater'."
+    )
     environment: str
     tags: list[str] = Field(default_factory=list)
     segments: list[VlmSegmentFlat]
@@ -86,6 +100,8 @@ class VlmVideoBatchFlat(BaseModel):
 
 class VlmPhoto360(BaseModel):
     overall_description: str
+    activity: str = Field(..., description="Short objective primary activity.")
+    camera_mount: str = Field(..., description="Observed camera setup, e.g. 'handheld', 'selfie_stick', 'static'.")
     environment: str
     lighting: str
     tags: list[str] = Field(default_factory=list)
@@ -94,6 +110,8 @@ class VlmPhoto360(BaseModel):
 
 class VlmPhotoFlat(BaseModel):
     overall_description: str
+    activity: str = Field(..., description="Short objective primary activity.")
+    camera_mount: str = Field(..., description="Observed camera setup, e.g. 'handheld', 'static'.")
     environment: str
     lighting: str
     tags: list[str] = Field(default_factory=list)
@@ -483,14 +501,12 @@ class GeminiAnalyzer:
         parts = _build_photo_flat_parts(rgb_image, yolo_objects)
         return _parts_to_batch_request(key, parts, VlmPhotoFlat, self.thinking_level)
 
-    def run_batch_jsonl(
+    def submit_batch_jsonl(
         self,
         jsonl_path: Path,
         display_name: str = "video-analyzer-batch",
-        poll_interval_sec: float = 15.0,
-        on_poll: Optional[Callable[[str, str], None]] = None,
-    ) -> tuple[dict[str, str], TokenUsage]:
-        """Upload a JSONL batch file, submit a Gemini Batch job, poll until done, and return results."""
+    ) -> str:
+        """Upload a JSONL batch file, submit a Gemini Batch job, and return its job_name."""
         uploaded = self.client.files.upload(
             file=str(jsonl_path),
             config=types.UploadFileConfig(display_name=display_name, mime_type="jsonl"),
@@ -500,9 +516,17 @@ class GeminiAnalyzer:
             src=uploaded.name,
             config=types.CreateBatchJobConfig(display_name=display_name),
         )
-        job_name = job.name
-        assert job_name is not None
+        if not job.name:
+            raise RuntimeError("Gemini batch job creation returned no job name.")
+        return job.name
 
+    def poll_and_download_batch(
+        self,
+        job_name: str,
+        poll_interval_sec: float = 15.0,
+        on_poll: Optional[Callable[[str, str], None]] = None,
+    ) -> tuple[dict[str, str], TokenUsage]:
+        """Poll an existing Gemini Batch job until completion and download parsed JSONL results."""
         while True:
             job = self.client.batches.get(name=job_name)
             state_str = str(getattr(job.state, "name", job.state))
@@ -523,6 +547,19 @@ class GeminiAnalyzer:
         results, usage = parse_batch_output_jsonl(raw)
         self.total_usage.add(usage)
         return results, usage
+
+    def run_batch_jsonl(
+        self,
+        jsonl_path: Path,
+        display_name: str = "video-analyzer-batch",
+        poll_interval_sec: float = 15.0,
+        on_poll: Optional[Callable[[str, str], None]] = None,
+    ) -> tuple[dict[str, str], TokenUsage]:
+        """Upload a JSONL batch file, submit a Gemini Batch job, poll until done, and return results."""
+        job_name = self.submit_batch_jsonl(jsonl_path, display_name=display_name)
+        return self.poll_and_download_batch(
+            job_name, poll_interval_sec=poll_interval_sec, on_poll=on_poll
+        )
 
 
 def _obj_ref_360(o: DetectedObject) -> Optional[tuple[float, float]]:
@@ -592,6 +629,7 @@ def merge_360_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         positions=positions,
                     )
                 )
@@ -600,6 +638,7 @@ def merge_360_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         yaw=y.yaw,
                         pitch=y.pitch,
                         w=y.w,
@@ -612,6 +651,7 @@ def merge_360_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         positions=[
                             ObjectPosition(
                                 start=seg_window[0],
@@ -629,6 +669,7 @@ def merge_360_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         yaw=v_yaw,
                         pitch=v_pitch,
                         w=v_w,
@@ -689,6 +730,7 @@ def merge_flat_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         positions=positions,
                     )
                 )
@@ -697,6 +739,7 @@ def merge_flat_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         bbox=y.bbox,
                     )
                 )
@@ -706,6 +749,7 @@ def merge_flat_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         positions=[
                             ObjectPosition(start=seg_window[0], end=seg_window[1], bbox=v_box)
                         ],
@@ -716,6 +760,7 @@ def merge_flat_objects(
                     DetectedObject(
                         label=v.label,
                         description=v.description,
+                        facing_camera=v.facing_camera,
                         bbox=v_box,
                     )
                 )

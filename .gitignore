@@ -7,6 +7,7 @@ __pycache__/
 .DS_Store
 output/
 debug_sheets/
+.batch_state/
 *.pt
 
 

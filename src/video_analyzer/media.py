@@ -24,6 +24,8 @@ PHOTO_FLAT_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"}
 
 # Matches Insta360 naming like LRV_20261205_004327_01_013.lrv or VID_20261205_004327_00_013.insv
 _INSTA360_RE = re.compile(r"^(?:LRV|VID)_(\d{8}_\d{6})_(\d{2})_(\d+)$", re.IGNORECASE)
+_FILENAME_DT_RE = re.compile(r"(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})")
+_ISO6709_RE = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
 
 
 @dataclass
@@ -48,6 +50,68 @@ class VideoMetadata:
     video_stream_count: int
     has_audio: bool
     layout_360: Optional[Layout360] = None
+    captured_at: Optional[str] = None
+    gps: Optional[list[float]] = None
+
+
+def _filename_timestamp_fallback(path: Path) -> Optional[str]:
+    m = _FILENAME_DT_RE.search(path.stem)
+    if not m:
+        return None
+    y, mo, d, h, mi, s = m.groups()
+    return f"{y}-{mo}-{d}T{h}:{mi}:{s}"
+
+
+def _parse_iso6709(val: str) -> Optional[list[float]]:
+    m = _ISO6709_RE.search(val)
+    if not m:
+        return None
+    lat, lon = float(m.group(1)), float(m.group(2))
+    if abs(lat) < 1e-5 and abs(lon) < 1e-5:
+        return None
+    return [round(lat, 6), round(lon, 6)]
+
+
+def _dms_to_deg(dms, ref: str) -> Optional[float]:
+    try:
+        d, m, s = (float(x) for x in dms)
+    except Exception:
+        return None
+    val = d + m / 60.0 + s / 3600.0
+    if str(ref).upper().startswith(("S", "W")):
+        val = -val
+    return val
+
+
+def extract_photo_metadata(path: Path) -> tuple[Optional[str], Optional[list[float]]]:
+    """Extract (captured_at ISO string, [lat, lon]) from EXIF, falling back to filename."""
+    captured_at: Optional[str] = None
+    gps: Optional[list[float]] = None
+    try:
+        with Image.open(path) as img:
+            exif = img.getexif()
+            if exif:
+                # 36867=DateTimeOriginal, 306=DateTime
+                dt_raw = exif.get(36867) or exif.get(306)
+                if not dt_raw:
+                    exif_ifd = exif.get_ifd(34665)
+                    dt_raw = exif_ifd.get(36867) if exif_ifd else None
+                if isinstance(dt_raw, str) and len(dt_raw) >= 19:
+                    # "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DDTHH:MM:SS"
+                    captured_at = dt_raw[:10].replace(":", "-") + "T" + dt_raw[11:19]
+
+                gps_ifd = exif.get_ifd(34853)
+                if gps_ifd and 2 in gps_ifd and 4 in gps_ifd:
+                    lat = _dms_to_deg(gps_ifd[2], gps_ifd.get(1, "N"))
+                    lon = _dms_to_deg(gps_ifd[4], gps_ifd.get(3, "E"))
+                    if lat is not None and lon is not None and not (abs(lat) < 1e-5 and abs(lon) < 1e-5):
+                        gps = [round(lat, 6), round(lon, 6)]
+    except Exception:
+        pass
+
+    if captured_at is None:
+        captured_at = _filename_timestamp_fallback(path)
+    return captured_at, gps
 
 
 def _insta360_key(path: Path) -> Optional[tuple[str, str]]:
@@ -175,6 +239,22 @@ def probe_video(path: Path, is_360: bool) -> VideoMetadata:
         if is_360:
             layout_360 = "dual_fisheye_sbs"
 
+        meta_dict = {k.lower(): v for k, v in container.metadata.items()}
+        ct = meta_dict.get("creation_time")
+        captured_at: Optional[str] = None
+        if isinstance(ct, str) and ct.strip():
+            # Normalize "2026-12-04T11:44:53.000000Z" -> "2026-12-04T11:44:53Z"
+            captured_at = re.sub(r"\.\d+Z$", "Z", ct.strip())
+        else:
+            captured_at = _filename_timestamp_fallback(path)
+
+        gps: Optional[list[float]] = None
+        for loc_key in ("location", "com.apple.quicktime.location.iso6709", "location-eng"):
+            if loc_key in meta_dict:
+                gps = _parse_iso6709(str(meta_dict[loc_key]))
+                if gps is not None:
+                    break
+
         return VideoMetadata(
             width=v0.width,
             height=v0.height,
@@ -183,6 +263,8 @@ def probe_video(path: Path, is_360: bool) -> VideoMetadata:
             video_stream_count=len(v_streams),
             has_audio=len(a_streams) > 0,
             layout_360=layout_360,
+            captured_at=captured_at,
+            gps=gps,
         )
 
 

@@ -35,6 +35,7 @@ class DetectedObject(BaseModel):
 
     label: str
     description: Optional[str] = None
+    facing_camera: Optional[bool] = None
     # Direct location (used for still photos and intermediate per-frame YOLO detections)
     yaw: Optional[float] = None
     pitch: Optional[float] = None
@@ -51,6 +52,7 @@ class AudioInfo(BaseModel):
     """Objective audio properties for a video segment."""
 
     energy: float = Field(..., ge=0.0, le=1.0)
+    has_speech: bool = False
     transcript: Optional[str] = None
     sounds: Optional[list[str]] = None
 
@@ -64,7 +66,9 @@ class VideoSegment(BaseModel):
     environment: Optional[str] = None
     lighting: Optional[str] = None
     motion: float = Field(..., ge=0.0, le=1.0)
+    stability: float = Field(..., ge=0.0, le=1.0)
     sharpness: float = Field(..., ge=0.0, le=1.0)
+    brightness: float = Field(..., ge=0.0, le=1.0)
     audio: Optional[AudioInfo] = None
     objects: list[DetectedObject] = Field(default_factory=list)
 
@@ -75,12 +79,17 @@ class MediaAnalysis(BaseModel):
     file: str
     proxy_file: Optional[str] = None
     type: MediaType
+    captured_at: Optional[str] = None
+    gps: Optional[list[float]] = None
     resolution: list[int]
     duration: Optional[float] = None
     fps: Optional[float] = None
     summary: str
+    activity: Optional[str] = None
+    camera_mount: Optional[str] = None
     environment: Optional[str] = None
     tags: list[str] = Field(default_factory=list)
     sharpness: Optional[float] = None
+    brightness: Optional[float] = None
     objects: Optional[list[DetectedObject]] = None
     segments: Optional[list[VideoSegment]] = None

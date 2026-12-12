@@ -65,3 +65,14 @@ def test_load_photo_returns_rgb_uint8(tmp_path: Path):
     assert loaded.shape == (64, 96, 3)
     assert loaded.dtype == np.uint8
     assert loaded[10, 10, 1] == 200
+
+
+def test_metadata_helpers_parse_timestamp_and_filter_null_island():
+    from video_analyzer.media import _filename_timestamp_fallback, _parse_iso6709
+
+    assert _filename_timestamp_fallback(Path("VID_20261205_004327_00_013.insv")) == "2026-12-05T00:43:27"
+    assert _filename_timestamp_fallback(Path("beach.jpg")) is None
+
+    assert _parse_iso6709("+21.2769-157.8268/") == [21.2769, -157.8268]
+    assert _parse_iso6709("+00.0000+000.0000/") is None
+

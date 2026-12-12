@@ -12,7 +12,8 @@ from rich.console import Console
 from rich.table import Table
 
 from video_analyzer.media import discover_media
-from video_analyzer.pipeline import MediaAnalyzerPipeline, PipelineConfig, PreparedBatchItem
+from video_analyzer.pipeline import BatchJobState, MediaAnalyzerPipeline, PipelineConfig, PreparedBatchItem
+from video_analyzer.vlm import GeminiAnalyzer
 
 app = typer.Typer(
     name="analyze-media",
@@ -31,10 +32,50 @@ def output_path_for(item_source: Path, output_dir: Optional[Path]) -> Path:
     return target_dir / f"{item_source.stem}_analysis.json"
 
 
+def _finish_batch_job(
+    gemini: GeminiAnalyzer,
+    state: BatchJobState,
+    state_file: Path,
+    poll_sec: float,
+) -> None:
+    """Poll a submitted Gemini Batch job, write all per-clip JSONs, and clean up checkpoint."""
+    last_state = ""
+
+    def _on_poll(job_name: str, job_state: str) -> None:
+        nonlocal last_state
+        if job_state != last_state:
+            console.print(f"  Batch job [cyan]{job_name}[/cyan] -> [bold]{job_state}[/bold]")
+            last_state = job_state
+
+    raw_responses, usage = gemini.poll_and_download_batch(
+        job_name=state.job_name,
+        poll_interval_sec=poll_sec,
+        on_poll=_on_poll,
+    )
+
+    for p in state.items:
+        result = MediaAnalyzerPipeline.finalize_batch_item(p, raw_responses)
+        out_path = Path(p.out_file)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+        seg_part = f" ({len(result.segments)} segs)" if result.segments is not None else ""
+        console.print(f"  -> Wrote [green]{out_path}[/green]{seg_part}")
+
+    tot_cost = usage.estimate_cost_usd(state.model, batch=True)
+    cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
+    console.print(
+        f"\n[bold]Batch API usage ({len(state.items)} file(s), {state.model}, 50% batch discount):[/bold] "
+        f"{usage.input_tokens:,} input, {usage.output_tokens:,} output, "
+        f"{usage.thought_tokens:,} thought tokens ({usage.calls} requests) | "
+        f"[bold green]Est. cost: {cost_str}[/bold green]"
+    )
+    state_file.unlink(missing_ok=True)
+
+
 @app.command()
 def run(
-    input_path: Path = typer.Argument(
-        ...,
+    input_path: Optional[Path] = typer.Argument(
+        None,
         exists=True,
         help="Path to a single media file or a folder of videos and photos.",
     ),
@@ -53,7 +94,10 @@ def run(
         "LOW", "--thinking-level", help="Gemini thinking level (LOW/MEDIUM/HIGH for Hydrogen; MINIMAL supported on Flash)."
     ),
     batch: bool = typer.Option(
-        False, "--batch", help="Use Gemini Batch API (50% cost discount; prepares all clips then submits one batch job)."
+        False, "--batch", help="Use Gemini Batch API (50% cost discount; saves resumable checkpoint to .batch_state/)."
+    ),
+    resume_batch: Optional[Path] = typer.Option(
+        None, "--resume-batch", exists=True, help="Resume polling & finalizing an interrupted --batch job from its state JSON."
     ),
     batch_poll_sec: float = typer.Option(15.0, "--batch-poll-sec", help="Polling interval (seconds) for --batch jobs."),
     sample_fps: float = typer.Option(1.0, "--sample-fps", help="Frame sampling rate (fps) for YOLO/metrics."),
@@ -72,6 +116,19 @@ def run(
 ) -> None:
     """Analyze media files and write one objective JSON description per clip."""
     load_dotenv()
+
+    if resume_batch is not None:
+        state = BatchJobState.model_validate_json(resume_batch.read_text(encoding="utf-8"))
+        console.print(
+            f"Resuming Gemini Batch job [cyan]{state.job_name}[/cyan] ({len(state.items)} file(s), {state.model})..."
+        )
+        gemini = GeminiAnalyzer(model=state.model, thinking_level=thinking_level)
+        _finish_batch_job(gemini, state, resume_batch, poll_sec=batch_poll_sec)
+        return
+
+    if input_path is None:
+        console.print("[red]Error: Provide an INPUT_PATH or --resume-batch <state.json>.[/red]")
+        raise typer.Exit(code=2)
 
     items = discover_media(input_path, recursive=recursive)
     if skip:
@@ -140,38 +197,23 @@ def run(
             console.print(
                 f"\nSubmitting Gemini Batch API job ({total_reqs} request(s) for {len(prepared_items)} file(s), 50% off)..."
             )
-            last_state = ""
-
-            def _on_poll(job_name: str, state: str) -> None:
-                nonlocal last_state
-                if state != last_state:
-                    console.print(f"  Batch job [cyan]{job_name}[/cyan] -> [bold]{state}[/bold]")
-                    last_state = state
-
-            raw_responses, usage = pipeline.gemini.run_batch_jsonl(
+            job_name = pipeline.gemini.submit_batch_jsonl(
                 jsonl_path=jsonl_path,
                 display_name=f"video-analyzer-{len(prepared_items)}-files",
-                poll_interval_sec=batch_poll_sec,
-                on_poll=_on_poll,
             )
         finally:
             jsonl_path.unlink(missing_ok=True)
 
-        for p in prepared_items:
-            result = pipeline.finalize_batch_item(p, raw_responses)
-            p.out_file.parent.mkdir(parents=True, exist_ok=True)
-            p.out_file.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
-            seg_part = f" ({len(result.segments)} segs)" if result.segments is not None else ""
-            console.print(f"  -> Wrote [green]{p.out_file}[/green]{seg_part}")
+        state_dir = Path(".batch_state")
+        state_dir.mkdir(parents=True, exist_ok=True)
+        safe_id = job_name.replace("/", "_")
+        state_file = state_dir / f"{safe_id}.json"
+        state = BatchJobState(job_name=job_name, model=model, items=prepared_items)
+        state_file.write_text(state.model_dump_json(indent=2), encoding="utf-8")
+        console.print(f"  Saved resumable checkpoint -> [cyan]{state_file}[/cyan]")
+        console.print(f"  [dim]If interrupted, resume with: poetry run analyze-media --resume-batch {state_file}[/dim]")
 
-        tot_cost = usage.estimate_cost_usd(model, batch=True)
-        cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
-        console.print(
-            f"\n[bold]Batch API usage ({len(prepared_items)} file(s), {model}, 50% batch discount):[/bold] "
-            f"{usage.input_tokens:,} input, {usage.output_tokens:,} output, "
-            f"{usage.thought_tokens:,} thought tokens ({usage.calls} requests) | "
-            f"[bold green]Est. cost: {cost_str}[/bold green]"
-        )
+        _finish_batch_job(pipeline.gemini, state, state_file, poll_sec=batch_poll_sec)
         return
 
     analyzed_count = 0

@@ -93,6 +93,9 @@ def run(
     thinking_level: str = typer.Option(
         "LOW", "--thinking-level", help="Gemini thinking level (LOW/MEDIUM/HIGH for Hydrogen; MINIMAL supported on Flash)."
     ),
+    media_resolution: str = typer.Option(
+        "MEDIUM", "--media-resolution", help="Gemini vision resolution (LOW/MEDIUM/HIGH). Default: MEDIUM."
+    ),
     batch: bool = typer.Option(
         False, "--batch", help="Use Gemini Batch API (50% cost discount; saves resumable checkpoint to .batch_state/)."
     ),
@@ -157,6 +160,7 @@ def run(
     cfg = PipelineConfig(
         model=model,
         thinking_level=thinking_level,
+        media_resolution=media_resolution,
         sample_fps=sample_fps,
         segment_sec=segment_sec,
         max_segment_sec=max_segment_sec,
@@ -194,6 +198,14 @@ def run(
 
         try:
             total_reqs = sum(len(p.request_keys) for p in prepared_items)
+            if total_reqs == 0:
+                for p in prepared_items:
+                    result = MediaAnalyzerPipeline.finalize_batch_item(p, {})
+                    out_path = Path(p.out_file)
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+                    console.print(f"  -> Wrote [green]{out_path}[/green] [dim](dark/obstructed — 0 API calls)[/dim]")
+                return
             console.print(
                 f"\nSubmitting Gemini Batch API job ({total_reqs} request(s) for {len(prepared_items)} file(s), 50% off)..."
             )

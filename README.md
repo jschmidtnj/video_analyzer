@@ -31,6 +31,7 @@ Useful flags:
 - `--batch` — use the Gemini Batch API (**50% off** input & output tokens; saves a resumable checkpoint to `.batch_state/`)
 - `--resume-batch .batch_state/<job>.json` — resume polling & writing outputs for an interrupted `--batch` job without re-submitting
 - `--thinking-level LOW` — Gemini thinking level (`LOW` default for Hydrogen; `MINIMAL` supported on Flash models)
+- `--media-resolution MEDIUM` — Gemini vision resolution (`LOW`, `MEDIUM` default, `HIGH`)
 - `--output-dir output` — write JSON files to a separate directory instead of alongside input files
 - `--skip 10 --limit 10` — run in smaller batches (skip first N items, process at most M)
 - `--segment-sec 2.0` — base segment window in seconds (default: `2.0`)

@@ -48,6 +48,15 @@ def test_compute_brightness_and_stability():
     assert compute_stability([0.05, 0.85, 0.1, 0.9, 0.05]) < 0.25
 
 
+def test_whisper_skips_silent_audio_without_loading_model():
+    from video_analyzer.detectors import WhisperTranscriber
+
+    tr = WhisperTranscriber()
+    silent = np.zeros(16000 * 3, dtype=np.float32)
+    assert tr.transcribe(silent) == []
+    assert tr._model is None
+
+
 def test_compute_rms_energy():
     sr = 16000
     assert compute_rms_energy(None, 0.0, 1.0) == 0.0

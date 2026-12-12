@@ -63,7 +63,6 @@ class VideoSegment(BaseModel):
     start: float
     end: float
     description: str
-    environment: Optional[str] = None
     lighting: Optional[str] = None
     motion: float = Field(..., ge=0.0, le=1.0)
     stability: float = Field(..., ge=0.0, le=1.0)

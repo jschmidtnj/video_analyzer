@@ -42,31 +42,28 @@ def test_merge_360_objects_enriches_and_corrects_false_positives():
         ),
     ]
     vlm_objs = [
+        # Direct yid=0 reference (omits coordinates!)
         VlmObject360(
-            label="person",
-            description="Man in black shirt",
-            yaw_deg=5.0,
-            pitch_deg=-10.0,
-            angular_width_deg=52.0,
-            angular_height_deg=68.0,
+            yid=0,
+            lbl="person",
+            desc="Man in black shirt",
+            face=True,
         ),
-        # Gemini corrects "horse" -> "person" at the exact same angle (< 8 deg)
+        # Direct yid=1 reference corrects YOLO false-positive "horse" -> "person"
         VlmObject360(
-            label="person",
-            description="Distant pedestrian on path",
-            yaw_deg=114.2,
-            pitch_deg=1.1,
-            angular_width_deg=5.6,
-            angular_height_deg=12.9,
+            yid=1,
+            lbl="person",
+            desc="Distant pedestrian on path",
+            face=False,
         ),
-        # Non-YOLO landmark added by VLM
+        # Non-YOLO landmark added by VLM with coordinates
         VlmObject360(
-            label="city skyline",
-            description="Lit buildings across the bay",
-            yaw_deg=-90.0,
-            pitch_deg=0.0,
-            angular_width_deg=60.0,
-            angular_height_deg=15.0,
+            lbl="city skyline",
+            desc="Lit buildings across the bay",
+            yaw=-90.0,
+            pitch=0.0,
+            w=60.0,
+            h=15.0,
         ),
     ]
 
@@ -94,8 +91,8 @@ def test_merge_flat_objects_matches_and_preserves_boxes():
         ),
     ]
     vlm_objs = [
-        VlmObjectFlat(label="dog", description="Golden retriever running", x_min=0.11, y_min=0.21, x_max=0.31, y_max=0.49),
-        VlmObjectFlat(label="ocean", description="Blue waves in background", x_min=0.0, y_min=0.0, x_max=1.0, y_max=0.4),
+        VlmObjectFlat(yid=0, lbl="dog", desc="Golden retriever running"),
+        VlmObjectFlat(lbl="ocean", desc="Blue waves in background", box=[0.0, 0.0, 1.0, 0.4]),
     ]
 
     merged = merge_flat_objects(yolo_objs, vlm_objs, seg_window=(0.0, 4.0))
@@ -180,21 +177,18 @@ def test_pipeline_flat_photo_with_mocked_yolo_and_vlm(tmp_path: Path):
     ]
     pipeline.gemini = MagicMock()
     pipeline.gemini.describe_photo_flat.return_value = VlmPhotoFlat(
-        overall_description="A person standing at sunset.",
+        summary="A person standing at sunset.",
         activity="watching sunset",
-        camera_mount="handheld",
-        environment="Beach",
-        lighting="sunset",
+        mount="handheld",
+        env="Beach",
+        light="sunset",
         tags=["sunset", "beach"],
-        objects=[
+        objs=[
             VlmObjectFlat(
-                label="person",
-                description="Person in silhouette",
-                facing_camera=True,
-                x_min=0.2,
-                y_min=0.2,
-                x_max=0.4,
-                y_max=0.8,
+                yid=0,
+                lbl="person",
+                desc="Person in silhouette",
+                face=True,
             )
         ],
     )
@@ -247,6 +241,7 @@ def test_cli_defaults_to_same_folder_and_skips_existing(tmp_path: Path, monkeypa
     res1 = runner.invoke(app, [str(tmp_path), "--skip-vlm", "--skip-whisper"])
     assert res1.exit_code == 0, res1.output
     assert expected.exists()
+    assert "\n" in expected.read_text(encoding="utf-8")  # readable indented JSON by default
     assert analyze_mock.call_count == 1
 
     # Second run skips because beach_analysis.json already exists
@@ -376,10 +371,10 @@ def test_format_yolo_anchors_concise_and_lossless():
         ],
     )
     out_360 = format_yolo_anchors([obj_360], is_360=True)
-    assert out_360 == "person@(10.5,-5.0 40.0x60.0 [0.0-4.0s])->(30.0,-4.0 38.0x58.0 [5.0-8.0s])"
+    assert out_360 == "#0 person@(10.5,-5.0 40.0x60.0 [0.0-4.0s])->(30.0,-4.0 38.0x58.0 [5.0-8.0s])"
 
     obj_flat = DetectedObject(label="dog", bbox=[0.1, 0.2, 0.3, 0.5])
-    assert format_yolo_anchors([obj_flat], is_360=False) == "dog@[0.1, 0.2, 0.3, 0.5]"
+    assert format_yolo_anchors([obj_flat], is_360=False) == "#0 dog@[0.1, 0.2, 0.3, 0.5]"
     assert format_yolo_anchors([], is_360=True) == "none"
 
 
@@ -410,26 +405,24 @@ def test_batch_jsonl_prepare_parse_and_finalize(tmp_path: Path):
     assert req_entry["key"] == "flower::photo"
     gen_cfg = req_entry["request"]["generation_config"]
     assert gen_cfg["thinking_config"] == {"thinking_level": "MINIMAL"}
+    assert gen_cfg["media_resolution"] == "MEDIA_RESOLUTION_MEDIUM"
     assert gen_cfg["response_mime_type"] == "application/json"
     assert "response_schema" in gen_cfg
 
     # Simulate Batch API JSONL response output
     fake_model_json = json.dumps(
         {
-            "overall_description": "A red flower in a pot.",
+            "summary": "A red flower in a pot.",
             "activity": "still life",
-            "camera_mount": "handheld",
-            "environment": "Indoor table",
-            "lighting": "daylight",
+            "mount": "handheld",
+            "env": "Indoor table",
+            "light": "daylight",
             "tags": ["flower", "indoor"],
-            "objects": [
+            "objs": [
                 {
-                    "label": "potted plant",
-                    "description": "Red blooming flower in terracotta pot",
-                    "x_min": 0.2,
-                    "y_min": 0.2,
-                    "x_max": 0.6,
-                    "y_max": 0.8,
+                    "yid": 0,
+                    "lbl": "potted plant",
+                    "desc": "Red blooming flower in terracotta pot",
                 }
             ],
         }
@@ -505,13 +498,13 @@ def test_cli_resume_batch_writes_outputs_and_cleans_checkpoint(tmp_path: Path, m
 
     fake_json = json.dumps(
         {
-            "overall_description": "A blooming hibiscus flower.",
+            "summary": "A blooming hibiscus flower.",
             "activity": "nature photography",
-            "camera_mount": "handheld",
-            "environment": "Garden",
-            "lighting": "daylight",
+            "mount": "handheld",
+            "env": "Garden",
+            "light": "daylight",
             "tags": ["hibiscus"],
-            "objects": [],
+            "objs": [],
         }
     )
 

@@ -129,20 +129,27 @@ class YoloDetector:
 class WhisperTranscriber:
     """Lazy-loaded faster-whisper transcriber operating directly on 16kHz float32 audio."""
 
-    def __init__(self, model_size: str = "base") -> None:
+    def __init__(self, model_size: str = "base", silence_rms_threshold: float = 0.005) -> None:
         self.model_size = model_size
+        self.silence_rms_threshold = silence_rms_threshold
         self._model = None
 
     def _load(self):
         if self._model is None:
             from faster_whisper import WhisperModel
 
-            self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+            try:
+                self._model = WhisperModel(self.model_size, device="mps", compute_type="float16")
+            except Exception:
+                self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
         return self._model
 
     def transcribe(self, audio_16k: np.ndarray) -> list[TranscriptChunk]:
         """Transcribe a 16kHz mono float32 waveform into timestamped chunks."""
         if audio_16k.size < 1600:
+            return []
+        overall_rms = float(np.sqrt(np.mean(audio_16k * audio_16k)))
+        if overall_rms < self.silence_rms_threshold:
             return []
         model = self._load()
         segments, _info = model.transcribe(audio_16k, vad_filter=True, beam_size=3)

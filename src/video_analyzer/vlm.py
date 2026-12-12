@@ -22,100 +22,92 @@ from pydantic import BaseModel, Field
 from video_analyzer.schemas import DetectedObject, ObjectPosition
 
 
-# --- Internal Pydantic schemas for Gemini structured JSON output ---
+# --- Compact internal Pydantic schemas to minimize Gemini output tokens ---
 
 
 class VlmObject360(BaseModel):
-    label: str = Field(..., description="Short object/subject label, e.g. 'person', 'waterfall', 'surfboard'.")
-    description: str = Field(..., description="Objective visual description of appearance and action/state.")
-    facing_camera: Optional[bool] = Field(
-        default=None, description="For people only: true if facing/looking toward the camera, false if looking away. Omit for non-people."
+    yid: Optional[int] = Field(
+        default=None,
+        description="0-based YOLO anchor index (#0, #1...) if matching a YOLO detection; omit yaw/pitch/w/h when set.",
     )
-    yaw_deg: float = Field(..., description="Horizontal angle [-180, 180]: 0=FRONT, +90=RIGHT, 180=BACK, -90=LEFT.")
-    pitch_deg: float = Field(..., description="Vertical angle [-90, 90]: 0=horizon, +90=up, -90=down.")
-    angular_width_deg: float = Field(..., description="Estimated horizontal angular width in degrees.")
-    angular_height_deg: float = Field(..., description="Estimated vertical angular height in degrees.")
+    lbl: str = Field(..., description="Short object/subject label, e.g. 'person', 'waterfall'.")
+    desc: str = Field(..., description="Telegraphic visual phrase of appearance/action (5-12 words).")
+    face: Optional[bool] = Field(
+        default=None, description="People only: true if facing camera, false if looking away. Omit for non-people."
+    )
+    yaw: Optional[float] = Field(default=None, description="Only for non-YOLO items: horizontal angle [-180, 180].")
+    pitch: Optional[float] = Field(default=None, description="Only for non-YOLO items: vertical angle [-90, 90].")
+    w: Optional[float] = Field(default=None, description="Only for non-YOLO items: angular width in degrees.")
+    h: Optional[float] = Field(default=None, description="Only for non-YOLO items: angular height in degrees.")
 
 
 class VlmObjectFlat(BaseModel):
-    label: str = Field(..., description="Short object/subject label.")
-    description: str = Field(..., description="Objective visual description of appearance and action/state.")
-    facing_camera: Optional[bool] = Field(
-        default=None, description="For people only: true if facing/looking toward the camera, false if looking away. Omit for non-people."
+    yid: Optional[int] = Field(
+        default=None,
+        description="0-based YOLO anchor index (#0, #1...) if matching a YOLO detection; omit box when set.",
     )
-    x_min: float = Field(..., description="Normalized left edge [0.0, 1.0].")
-    y_min: float = Field(..., description="Normalized top edge [0.0, 1.0].")
-    x_max: float = Field(..., description="Normalized right edge [0.0, 1.0].")
-    y_max: float = Field(..., description="Normalized bottom edge [0.0, 1.0].")
+    lbl: str = Field(..., description="Short object/subject label.")
+    desc: str = Field(..., description="Telegraphic visual phrase of appearance/action (5-12 words).")
+    face: Optional[bool] = Field(
+        default=None, description="People only: true if facing camera, false if looking away. Omit for non-people."
+    )
+    box: Optional[list[float]] = Field(
+        default=None, description="Only for non-YOLO items: [x_min, y_min, x_max, y_max] normalized [0, 1]."
+    )
 
 
 class VlmSegment360(BaseModel):
-    segment_index: int
-    scene_description: str = Field(..., description="Objective description of what is happening in this segment.")
-    environment: str = Field(..., description="Setting/location details visible across the 360-degree scene.")
-    lighting: str = Field(..., description="Objective lighting conditions, e.g. 'bright sunlight', 'overcast', 'sunset'.")
-    sound_events: list[str] = Field(
-        default_factory=list,
-        description="Inferred ambient/contextual sound cues consistent with transcript and scene (empty if none).",
-    )
-    objects: list[VlmObject360] = Field(
-        default_factory=list,
-        description="Enriched descriptions for YOLO detections plus any notable landmarks/objects YOLO missed.",
-    )
+    idx: int = Field(..., description="Segment index from metadata.")
+    desc: str = Field(..., description="Telegraphic objective description of what happens (1 short sentence/phrase).")
+    light: str = Field(..., description="1-3 words, e.g. 'daylight', 'dusk', 'overcast', 'indoor dim'.")
+    sounds: list[str] = Field(default_factory=list, description="Short ambient sound cues (empty if none).")
+    objs: list[VlmObject360] = Field(default_factory=list, description="Up to 6 prominent subjects/landmarks.")
 
 
 class VlmSegmentFlat(BaseModel):
-    segment_index: int
-    scene_description: str = Field(..., description="Objective description of what is happening in this segment.")
-    environment: str = Field(..., description="Setting/location details visible in the frame.")
-    lighting: str = Field(..., description="Objective lighting conditions.")
-    sound_events: list[str] = Field(default_factory=list)
-    objects: list[VlmObjectFlat] = Field(
-        default_factory=list,
-        description="Enriched descriptions for YOLO detections plus any notable landmarks/objects YOLO missed.",
-    )
+    idx: int = Field(..., description="Segment index from metadata.")
+    desc: str = Field(..., description="Telegraphic objective description of what happens (1 short sentence/phrase).")
+    light: str = Field(..., description="1-3 words lighting condition.")
+    sounds: list[str] = Field(default_factory=list)
+    objs: list[VlmObjectFlat] = Field(default_factory=list, description="Up to 6 prominent subjects/landmarks.")
 
 
 class VlmVideoBatch360(BaseModel):
-    overall_description: str
-    activity: str = Field(..., description="Short objective primary activity, e.g. 'riding bus', 'hiking', 'driving', 'coastal walk'.")
-    camera_mount: str = Field(
-        ..., description="Observed camera setup, e.g. 'handheld', 'selfie_stick', 'vehicle', 'static', 'underwater'."
-    )
-    environment: str
-    tags: list[str] = Field(default_factory=list)
-    segments: list[VlmSegment360]
+    summary: str = Field(..., description="Concise 1-sentence objective summary of the clip.")
+    activity: str = Field(..., description="2-4 words primary activity, e.g. 'riding bus', 'coastal walk'.")
+    mount: str = Field(..., description="Camera setup: 'handheld', 'selfie_stick', 'vehicle', 'static', 'underwater'.")
+    env: str = Field(..., description="Concise setting/location phrase.")
+    tags: list[str] = Field(default_factory=list, description="3-6 short lowercase tags.")
+    segs: list[VlmSegment360]
 
 
 class VlmVideoBatchFlat(BaseModel):
-    overall_description: str
-    activity: str = Field(..., description="Short objective primary activity.")
-    camera_mount: str = Field(
-        ..., description="Observed camera setup, e.g. 'handheld', 'selfie_stick', 'vehicle', 'static', 'underwater'."
-    )
-    environment: str
-    tags: list[str] = Field(default_factory=list)
-    segments: list[VlmSegmentFlat]
+    summary: str = Field(..., description="Concise 1-sentence objective summary of the clip.")
+    activity: str = Field(..., description="2-4 words primary activity.")
+    mount: str = Field(..., description="Camera setup: 'handheld', 'selfie_stick', 'vehicle', 'static', 'underwater'.")
+    env: str = Field(..., description="Concise setting/location phrase.")
+    tags: list[str] = Field(default_factory=list, description="3-6 short lowercase tags.")
+    segs: list[VlmSegmentFlat]
 
 
 class VlmPhoto360(BaseModel):
-    overall_description: str
-    activity: str = Field(..., description="Short objective primary activity.")
-    camera_mount: str = Field(..., description="Observed camera setup, e.g. 'handheld', 'selfie_stick', 'static'.")
-    environment: str
-    lighting: str
-    tags: list[str] = Field(default_factory=list)
-    objects: list[VlmObject360] = Field(default_factory=list)
+    summary: str = Field(..., description="Concise 1-sentence objective summary.")
+    activity: str = Field(..., description="2-4 words primary activity.")
+    mount: str = Field(..., description="Camera setup: 'handheld', 'selfie_stick', 'static'.")
+    env: str = Field(..., description="Concise setting/location phrase.")
+    light: str = Field(..., description="1-3 words lighting.")
+    tags: list[str] = Field(default_factory=list, description="3-6 short lowercase tags.")
+    objs: list[VlmObject360] = Field(default_factory=list, description="Up to 6 prominent subjects/landmarks.")
 
 
 class VlmPhotoFlat(BaseModel):
-    overall_description: str
-    activity: str = Field(..., description="Short objective primary activity.")
-    camera_mount: str = Field(..., description="Observed camera setup, e.g. 'handheld', 'static'.")
-    environment: str
-    lighting: str
-    tags: list[str] = Field(default_factory=list)
-    objects: list[VlmObjectFlat] = Field(default_factory=list)
+    summary: str = Field(..., description="Concise 1-sentence objective summary.")
+    activity: str = Field(..., description="2-4 words primary activity.")
+    mount: str = Field(..., description="Camera setup: 'handheld', 'static'.")
+    env: str = Field(..., description="Concise setting/location phrase.")
+    light: str = Field(..., description="1-3 words lighting.")
+    tags: list[str] = Field(default_factory=list, description="3-6 short lowercase tags.")
+    objs: list[VlmObjectFlat] = Field(default_factory=list, description="Up to 6 prominent subjects/landmarks.")
 
 
 def _rgb_to_jpeg_bytes(rgb: np.ndarray, quality: int = 82) -> bytes:
@@ -125,20 +117,20 @@ def _rgb_to_jpeg_bytes(rgb: np.ndarray, quality: int = 82) -> bytes:
 
 
 def format_yolo_anchors(objs: list[DetectedObject], is_360: bool) -> str:
-    """Format YOLO detections into a concise, readable anchor string with zero coordinate loss."""
+    """Format indexed YOLO detections (#0, #1...) concisely with zero coordinate loss."""
     if not objs:
         return "none"
     parts: list[str] = []
-    for o in objs:
+    for idx, o in enumerate(objs):
         if is_360:
             if o.positions:
                 pos_strs = [
                     f"({p.yaw},{p.pitch} {p.w}x{p.h} [{p.start}-{p.end}s])"
                     for p in o.positions
                 ]
-                parts.append(f"{o.label}@{'->'.join(pos_strs)}")
+                parts.append(f"#{idx} {o.label}@{'->'.join(pos_strs)}")
             elif o.yaw is not None and o.pitch is not None:
-                parts.append(f"{o.label}@({o.yaw},{o.pitch} {o.w}x{o.h})")
+                parts.append(f"#{idx} {o.label}@({o.yaw},{o.pitch} {o.w}x{o.h})")
         else:
             if o.positions:
                 pos_strs = [
@@ -147,9 +139,9 @@ def format_yolo_anchors(objs: list[DetectedObject], is_360: bool) -> str:
                     if p.bbox is not None
                 ]
                 if pos_strs:
-                    parts.append(f"{o.label}@{'->'.join(pos_strs)}")
+                    parts.append(f"#{idx} {o.label}@{'->'.join(pos_strs)}")
             elif o.bbox is not None:
-                parts.append(f"{o.label}@{o.bbox}")
+                parts.append(f"#{idx} {o.label}@{o.bbox}")
     return "; ".join(parts) if parts else "none"
 
 
@@ -167,14 +159,15 @@ def format_segment_meta(payload: dict, is_360: bool) -> str:
 
 
 _SYSTEM_INSTRUCTION = (
-    "You are an objective visual scene observer producing concise, structured factual metadata for a video library. "
-    "Describe ONLY what is visibly present and happening in 1-2 short sentences per segment. "
-    "Include at most the 6 most prominent people, objects, or landmarks per segment (omit minor background clutter). "
-    "Do NOT recommend shots, camera angles, framing, zoom levels, cuts, or editing decisions."
+    "You are an objective visual scene observer producing ultra-concise factual metadata for a video library. "
+    "Use telegraphic factual phrases (no filler prose). "
+    "Include at most 6 prominent subjects/landmarks per segment (omit minor clutter). "
+    "When enriching a numbered YOLO anchor (#0, #1...), set yid to its index and OMIT coordinates. "
+    "Only output coordinates for notable non-YOLO landmarks. "
+    "Never recommend shots, camera angles, framing, zoom levels, or edits."
 )
 
-
-# Standard per-1M token pricing (input_usd, output_usd)
+# Standard per-1M token pricing (input_usd, output_usd). Batch API is 50% off.
 MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-3.8-flash": (0.30, 2.50),
@@ -240,14 +233,10 @@ def _build_video_360_parts(segment_payloads: list[dict], contact_sheets: list[np
     parts: list[tuple[str, object]] = [
         (
             "text",
-            "Below are sequential segments from a 360-degree video. "
-            "Each image is a labeled 2x2 contact sheet of 4 flat 100-deg FOV views: "
+            "Sequential 360-deg video segments. Each image is a 2x2 contact sheet: "
             "FRONT (yaw=0), RIGHT (yaw=+90), BACK (yaw=180), LEFT (yaw=-90). "
-            "YOLO anchors are given as label@(yaw,pitch wxh [start-ends]). "
-            "For each segment, describe the scene, environment, lighting, and prominent people/objects/landmarks "
-            "with spherical coordinates (yaw_deg [-180,180], pitch_deg [-90,90], angular_width_deg, angular_height_deg). "
-            "Enrich YOLO anchors with appearance/action descriptions and add notable non-YOLO landmarks. "
-            "Never suggest camera angles, edits, or framing.",
+            "YOLO anchors: #id label@(yaw,pitch wxh [start-ends]). "
+            "For YOLO anchors, set yid and omit yaw/pitch/w/h. For new landmarks, set yaw/pitch/w/h.",
         )
     ]
     for payload, sheet in zip(segment_payloads, contact_sheets):
@@ -260,12 +249,8 @@ def _build_video_flat_parts(segment_payloads: list[dict], keyframes: list[np.nda
     parts: list[tuple[str, object]] = [
         (
             "text",
-            "Below are sequential segments from a flat 2D video. "
-            "YOLO anchors are given as label@([x_min,y_min,x_max,y_max] [start-ends]). "
-            "For each segment, describe the scene, environment, lighting, and prominent people/objects/landmarks "
-            "with normalized 2D bounding boxes (x_min, y_min, x_max, y_max in [0.0, 1.0]). "
-            "Enrich YOLO anchors with appearance/action descriptions and add notable non-YOLO elements. "
-            "Never suggest camera angles, edits, or framing.",
+            "Sequential flat 2D video segments. YOLO anchors: #id label@([x1,y1,x2,y2] [start-ends]). "
+            "For YOLO anchors, set yid and omit box. For new landmarks, set box [x1,y1,x2,y2] in [0,1].",
         )
     ]
     for payload, frame in zip(segment_payloads, keyframes):
@@ -279,11 +264,9 @@ def _build_photo_360_parts(contact_sheet: np.ndarray, yolo_objects: list[Detecte
     return [
         (
             "text",
-            "This is a labeled 2x2 contact sheet from a 360-degree photo: "
-            "FRONT (yaw=0), RIGHT (yaw=+90), BACK (yaw=180), LEFT (yaw=-90). "
-            "Describe the scene, environment, lighting, tags, and prominent people/objects/landmarks "
-            "with spherical coordinates (yaw_deg, pitch_deg, angular_width_deg, angular_height_deg). "
-            f"Enrich YOLO anchors and add notable landmarks. Never suggest framing or edits.\nYOLO: {anchors}",
+            "360-deg photo 2x2 contact sheet: FRONT (0), RIGHT (+90), BACK (180), LEFT (-90). "
+            "For YOLO anchors set yid and omit yaw/pitch/w/h; for new landmarks set yaw/pitch/w/h.\n"
+            f"YOLO: {anchors}",
         ),
         ("jpeg", _rgb_to_jpeg_bytes(contact_sheet)),
     ]
@@ -294,9 +277,8 @@ def _build_photo_flat_parts(rgb_image: np.ndarray, yolo_objects: list[DetectedOb
     return [
         (
             "text",
-            "Describe this photo objectively: environment, lighting, tags, and prominent people/objects/landmarks "
-            "with normalized 2D bounding boxes (x_min, y_min, x_max, y_max in [0.0, 1.0]). "
-            f"Enrich YOLO anchors and add notable elements. Never suggest framing or edits.\nYOLO: {anchors}",
+            "Flat 2D photo. For YOLO anchors set yid and omit box; for new landmarks set box [x1,y1,x2,y2] in [0,1].\n"
+            f"YOLO: {anchors}",
         ),
         ("jpeg", _rgb_to_jpeg_bytes(rgb_image)),
     ]
@@ -312,11 +294,21 @@ def _parts_to_sdk_contents(parts: list[tuple[str, object]]) -> list:
     return contents
 
 
+def _normalize_media_resolution(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    v = val.strip().upper()
+    if v in ("LOW", "MEDIUM", "HIGH"):
+        return f"MEDIA_RESOLUTION_{v}"
+    return v
+
+
 def _parts_to_batch_request(
     key: str,
     parts: list[tuple[str, object]],
     schema: type[BaseModel],
     thinking_level: Optional[str],
+    media_resolution: Optional[str] = None,
 ) -> dict:
     """Serialize a request into a Gemini Batch API JSONL entry."""
     rest_parts: list[dict] = []
@@ -335,6 +327,9 @@ def _parts_to_batch_request(
     }
     if thinking_level:
         gen_cfg["thinking_config"] = {"thinking_level": thinking_level}
+    norm_res = _normalize_media_resolution(media_resolution)
+    if norm_res:
+        gen_cfg["media_resolution"] = norm_res
 
     return {
         "key": key,
@@ -377,6 +372,7 @@ class GeminiAnalyzer:
         self,
         model: str = "gemini-4-hydrogen",
         thinking_level: str = "LOW",
+        media_resolution: Optional[str] = "MEDIA_RESOLUTION_MEDIUM",
         api_key: Optional[str] = None,
     ) -> None:
         key = api_key or os.environ.get("GEMINI_API_KEY")
@@ -385,6 +381,7 @@ class GeminiAnalyzer:
         self.client = genai.Client(api_key=key)
         self.model = model
         self.thinking_level = thinking_level
+        self.media_resolution = _normalize_media_resolution(media_resolution)
         self.last_usage = TokenUsage()
         self.total_usage = TokenUsage()
 
@@ -435,6 +432,8 @@ class GeminiAnalyzer:
             cfg_kwargs["thinking_config"] = types.ThinkingConfig(
                 thinking_level=self.thinking_level
             )
+        if self.media_resolution:
+            cfg_kwargs["media_resolution"] = self.media_resolution
         return types.GenerateContentConfig(**cfg_kwargs)
 
     # --- Interactive single-call helpers ---
@@ -475,31 +474,31 @@ class GeminiAnalyzer:
         resp = self._call_with_retry(_parts_to_sdk_contents(parts), VlmPhotoFlat)
         return VlmPhotoFlat.model_validate_json(resp.text)
 
-    # --- Batch API helpers ---
+    # --- Batch API helpers (50% cost discount) ---
 
     def build_batch_entry_video_360(
         self, key: str, segment_payloads: list[dict], contact_sheets: list[np.ndarray]
     ) -> dict:
         parts = _build_video_360_parts(segment_payloads, contact_sheets)
-        return _parts_to_batch_request(key, parts, VlmVideoBatch360, self.thinking_level)
+        return _parts_to_batch_request(key, parts, VlmVideoBatch360, self.thinking_level, self.media_resolution)
 
     def build_batch_entry_video_flat(
         self, key: str, segment_payloads: list[dict], keyframes: list[np.ndarray]
     ) -> dict:
         parts = _build_video_flat_parts(segment_payloads, keyframes)
-        return _parts_to_batch_request(key, parts, VlmVideoBatchFlat, self.thinking_level)
+        return _parts_to_batch_request(key, parts, VlmVideoBatchFlat, self.thinking_level, self.media_resolution)
 
     def build_batch_entry_photo_360(
         self, key: str, contact_sheet: np.ndarray, yolo_objects: list[DetectedObject]
     ) -> dict:
         parts = _build_photo_360_parts(contact_sheet, yolo_objects)
-        return _parts_to_batch_request(key, parts, VlmPhoto360, self.thinking_level)
+        return _parts_to_batch_request(key, parts, VlmPhoto360, self.thinking_level, self.media_resolution)
 
     def build_batch_entry_photo_flat(
         self, key: str, rgb_image: np.ndarray, yolo_objects: list[DetectedObject]
     ) -> dict:
         parts = _build_photo_flat_parts(rgb_image, yolo_objects)
-        return _parts_to_batch_request(key, parts, VlmPhotoFlat, self.thinking_level)
+        return _parts_to_batch_request(key, parts, VlmPhotoFlat, self.thinking_level, self.media_resolution)
 
     def submit_batch_jsonl(
         self,
@@ -548,27 +547,12 @@ class GeminiAnalyzer:
         self.total_usage.add(usage)
         return results, usage
 
-    def run_batch_jsonl(
-        self,
-        jsonl_path: Path,
-        display_name: str = "video-analyzer-batch",
-        poll_interval_sec: float = 15.0,
-        on_poll: Optional[Callable[[str, str], None]] = None,
-    ) -> tuple[dict[str, str], TokenUsage]:
-        """Upload a JSONL batch file, submit a Gemini Batch job, poll until done, and return results."""
-        job_name = self.submit_batch_jsonl(jsonl_path, display_name=display_name)
-        return self.poll_and_download_batch(
-            job_name, poll_interval_sec=poll_interval_sec, on_poll=on_poll
-        )
-
 
 def _obj_ref_360(o: DetectedObject) -> Optional[tuple[float, float]]:
     if o.yaw is not None and o.pitch is not None:
         return (o.yaw, o.pitch)
-    if o.positions:
-        p = o.positions[0]
-        if p.yaw is not None and p.pitch is not None:
-            return (p.yaw, p.pitch)
+    if o.positions and o.positions[0].yaw is not None and o.positions[0].pitch is not None:
+        return (o.positions[0].yaw, o.positions[0].pitch)
     return None
 
 
@@ -580,108 +564,146 @@ def _obj_ref_flat(o: DetectedObject) -> Optional[list[float]]:
     return None
 
 
+def _match_yolo_360(
+    v: VlmObject360, yolo_objs: list[DetectedObject], used: set[int]
+) -> Optional[int]:
+    if v.yid is not None and 0 <= v.yid < len(yolo_objs) and v.yid not in used:
+        return v.yid
+    if v.yaw is None or v.pitch is None:
+        return None
+
+    from video_analyzer.projection import angular_distance_deg
+
+    best_idx, best_dist = None, 25.0
+    for i, y in enumerate(yolo_objs):
+        if i in used:
+            continue
+        ref = _obj_ref_360(y)
+        if ref is None:
+            continue
+        d = angular_distance_deg(ref[0], ref[1], v.yaw, v.pitch)
+        label_match = y.label.lower() in v.lbl.lower() or v.lbl.lower() in y.label.lower()
+        if (d < best_dist and label_match) or d < 8.0:
+            best_dist, best_idx = d, i
+    return best_idx
+
+
+def _build_360_object(
+    label: str,
+    description: str,
+    facing_camera: Optional[bool],
+    seg_window: Optional[tuple[float, float]],
+    *,
+    yolo_match: Optional[DetectedObject] = None,
+    yaw: Optional[float] = None,
+    pitch: Optional[float] = None,
+    w: Optional[float] = None,
+    h: Optional[float] = None,
+) -> DetectedObject:
+    if yolo_match is not None:
+        if seg_window is None:
+            return DetectedObject(
+                label=label, description=description, facing_camera=facing_camera,
+                yaw=yolo_match.yaw, pitch=yolo_match.pitch, w=yolo_match.w, h=yolo_match.h,
+            )
+        positions = yolo_match.positions or [
+            ObjectPosition(
+                start=seg_window[0], end=seg_window[1],
+                yaw=yolo_match.yaw, pitch=yolo_match.pitch, w=yolo_match.w, h=yolo_match.h,
+            )
+        ]
+        return DetectedObject(
+            label=label, description=description, facing_camera=facing_camera, positions=positions
+        )
+
+    assert yaw is not None and pitch is not None
+    c_yaw = round(max(-180.0, min(180.0, yaw)), 1)
+    c_pitch = round(max(-90.0, min(90.0, pitch)), 1)
+    c_w = round(max(1.0, min(360.0, w if w is not None else 30.0)), 1)
+    c_h = round(max(1.0, min(180.0, h if h is not None else 20.0)), 1)
+    if seg_window is None:
+        return DetectedObject(
+            label=label, description=description, facing_camera=facing_camera,
+            yaw=c_yaw, pitch=c_pitch, w=c_w, h=c_h,
+        )
+    return DetectedObject(
+        label=label, description=description, facing_camera=facing_camera,
+        positions=[ObjectPosition(start=seg_window[0], end=seg_window[1], yaw=c_yaw, pitch=c_pitch, w=c_w, h=c_h)],
+    )
+
+
 def merge_360_objects(
     yolo_objs: list[DetectedObject],
     vlm_objs: list[VlmObject360],
     seg_window: Optional[tuple[float, float]] = None,
 ) -> list[DetectedObject]:
     """Combine YOLO spherical detections with VLM-enriched/additional 360-degree objects."""
-    from video_analyzer.projection import angular_distance_deg
-
     merged: list[DetectedObject] = []
     used_yolo: set[int] = set()
 
     for v in vlm_objs:
-        v_yaw = round(max(-180.0, min(180.0, v.yaw_deg)), 1)
-        v_pitch = round(max(-90.0, min(90.0, v.pitch_deg)), 1)
-        v_w = round(max(1.0, min(360.0, v.angular_width_deg)), 1)
-        v_h = round(max(1.0, min(180.0, v.angular_height_deg)), 1)
+        match_idx = _match_yolo_360(v, yolo_objs, used_yolo)
+        if match_idx is not None:
+            used_yolo.add(match_idx)
+            merged.append(
+                _build_360_object(v.lbl, v.desc, v.face, seg_window, yolo_match=yolo_objs[match_idx])
+            )
+        elif v.yaw is not None and v.pitch is not None:
+            merged.append(
+                _build_360_object(v.lbl, v.desc, v.face, seg_window, yaw=v.yaw, pitch=v.pitch, w=v.w, h=v.h)
+            )
 
-        best_idx = None
-        best_dist = 25.0
-        for i, y in enumerate(yolo_objs):
-            if i in used_yolo:
-                continue
-            ref = _obj_ref_360(y)
-            if ref is None:
-                continue
-            d = angular_distance_deg(ref[0], ref[1], v_yaw, v_pitch)
-            label_match = y.label.lower() in v.label.lower() or v.label.lower() in y.label.lower()
-            if (d < best_dist and label_match) or d < 8.0:
-                best_dist = d
-                best_idx = i
-
-        if best_idx is not None:
-            used_yolo.add(best_idx)
-            y = yolo_objs[best_idx]
-            if seg_window is not None:
-                positions = y.positions or [
-                    ObjectPosition(
-                        start=seg_window[0],
-                        end=seg_window[1],
-                        yaw=y.yaw,
-                        pitch=y.pitch,
-                        w=y.w,
-                        h=y.h,
-                    )
-                ]
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        positions=positions,
-                    )
-                )
-            else:
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        yaw=y.yaw,
-                        pitch=y.pitch,
-                        w=y.w,
-                        h=y.h,
-                    )
-                )
-        else:
-            if seg_window is not None:
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        positions=[
-                            ObjectPosition(
-                                start=seg_window[0],
-                                end=seg_window[1],
-                                yaw=v_yaw,
-                                pitch=v_pitch,
-                                w=v_w,
-                                h=v_h,
-                            )
-                        ],
-                    )
-                )
-            else:
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        yaw=v_yaw,
-                        pitch=v_pitch,
-                        w=v_w,
-                        h=v_h,
-                    )
-                )
-
-    for i, y in enumerate(yolo_objs):
-        if i not in used_yolo:
-            merged.append(y)
-
+    merged.extend(y for i, y in enumerate(yolo_objs) if i not in used_yolo)
     return merged
+
+
+def _match_yolo_flat(
+    v: VlmObjectFlat, yolo_objs: list[DetectedObject], used: set[int]
+) -> Optional[int]:
+    if v.yid is not None and 0 <= v.yid < len(yolo_objs) and v.yid not in used:
+        return v.yid
+    if v.box is None or len(v.box) != 4:
+        return None
+
+    best_idx, best_dist = None, 0.2
+    vcx, vcy = 0.5 * (v.box[0] + v.box[2]), 0.5 * (v.box[1] + v.box[3])
+    for i, y in enumerate(yolo_objs):
+        if i in used:
+            continue
+        y_box = _obj_ref_flat(y)
+        if y_box is None:
+            continue
+        ycx, ycy = 0.5 * (y_box[0] + y_box[2]), 0.5 * (y_box[1] + y_box[3])
+        dist = float(np.hypot(vcx - ycx, vcy - ycy))
+        label_match = y.label.lower() in v.lbl.lower() or v.lbl.lower() in y.label.lower()
+        if (dist < best_dist and label_match) or dist < 0.06:
+            best_dist, best_idx = dist, i
+    return best_idx
+
+
+def _build_flat_object(
+    label: str,
+    description: str,
+    facing_camera: Optional[bool],
+    seg_window: Optional[tuple[float, float]],
+    *,
+    yolo_match: Optional[DetectedObject] = None,
+    box: Optional[list[float]] = None,
+) -> DetectedObject:
+    if yolo_match is not None:
+        if seg_window is None:
+            return DetectedObject(label=label, description=description, facing_camera=facing_camera, bbox=yolo_match.bbox)
+        positions = yolo_match.positions or [ObjectPosition(start=seg_window[0], end=seg_window[1], bbox=yolo_match.bbox)]
+        return DetectedObject(label=label, description=description, facing_camera=facing_camera, positions=positions)
+
+    assert box is not None
+    c_box = [round(max(0.0, min(1.0, float(c))), 4) for c in box]
+    if seg_window is None:
+        return DetectedObject(label=label, description=description, facing_camera=facing_camera, bbox=c_box)
+    return DetectedObject(
+        label=label, description=description, facing_camera=facing_camera,
+        positions=[ObjectPosition(start=seg_window[0], end=seg_window[1], bbox=c_box)],
+    )
 
 
 def merge_flat_objects(
@@ -694,79 +716,14 @@ def merge_flat_objects(
     used_yolo: set[int] = set()
 
     for v in vlm_objs:
-        v_box = [
-            round(max(0.0, min(1.0, v.x_min)), 4),
-            round(max(0.0, min(1.0, v.y_min)), 4),
-            round(max(0.0, min(1.0, v.x_max)), 4),
-            round(max(0.0, min(1.0, v.y_max)), 4),
-        ]
-        best_idx = None
-        best_dist = 0.2
-        vcx = 0.5 * (v_box[0] + v_box[2])
-        vcy = 0.5 * (v_box[1] + v_box[3])
+        match_idx = _match_yolo_flat(v, yolo_objs, used_yolo)
+        if match_idx is not None:
+            used_yolo.add(match_idx)
+            merged.append(
+                _build_flat_object(v.lbl, v.desc, v.face, seg_window, yolo_match=yolo_objs[match_idx])
+            )
+        elif v.box is not None and len(v.box) == 4:
+            merged.append(_build_flat_object(v.lbl, v.desc, v.face, seg_window, box=v.box))
 
-        for i, y in enumerate(yolo_objs):
-            if i in used_yolo:
-                continue
-            y_box = _obj_ref_flat(y)
-            if y_box is None:
-                continue
-            ycx = 0.5 * (y_box[0] + y_box[2])
-            ycy = 0.5 * (y_box[1] + y_box[3])
-            dist = float(np.hypot(vcx - ycx, vcy - ycy))
-            label_match = y.label.lower() in v.label.lower() or v.label.lower() in y.label.lower()
-            if (dist < best_dist and label_match) or dist < 0.06:
-                best_dist = dist
-                best_idx = i
-
-        if best_idx is not None:
-            used_yolo.add(best_idx)
-            y = yolo_objs[best_idx]
-            if seg_window is not None:
-                positions = y.positions or [
-                    ObjectPosition(start=seg_window[0], end=seg_window[1], bbox=y.bbox)
-                ]
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        positions=positions,
-                    )
-                )
-            else:
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        bbox=y.bbox,
-                    )
-                )
-        else:
-            if seg_window is not None:
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        positions=[
-                            ObjectPosition(start=seg_window[0], end=seg_window[1], bbox=v_box)
-                        ],
-                    )
-                )
-            else:
-                merged.append(
-                    DetectedObject(
-                        label=v.label,
-                        description=v.description,
-                        facing_camera=v.facing_camera,
-                        bbox=v_box,
-                    )
-                )
-
-    for i, y in enumerate(yolo_objs):
-        if i not in used_yolo:
-            merged.append(y)
-
+    merged.extend(y for i, y in enumerate(yolo_objs) if i not in used_yolo)
     return merged

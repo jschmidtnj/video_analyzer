@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 from pathlib import Path
 from typing import IO, Optional
@@ -31,19 +31,20 @@ from video_analyzer.media import (
     probe_video,
     sample_video_frames,
 )
-from video_analyzer.projection import (
-    Layout360,
-    angular_distance_deg,
-    make_contact_sheet,
-    project_all_views,
-)
+from video_analyzer.projection import Layout360, make_contact_sheet, project_all_views
 from video_analyzer.schemas import (
     AudioInfo,
     DetectedObject,
     MediaAnalysis,
     MediaType,
-    ObjectPosition,
     VideoSegment,
+)
+from video_analyzer.segments import (
+    SegmentAccumulator as _SegmentAccumulator,
+    compute_visual_similarity,
+    merge_similar_segments,
+    track_segment_objects as _dedup_segment_objects,
+    transcript_for_window as _transcript_for_window,
 )
 from video_analyzer.vlm import (
     GeminiAnalyzer,
@@ -55,6 +56,18 @@ from video_analyzer.vlm import (
     merge_flat_objects,
 )
 
+__all__ = [
+    "BatchJobState",
+    "MediaAnalyzerPipeline",
+    "PipelineConfig",
+    "PreparedBatchItem",
+    "_SegmentAccumulator",
+    "_dedup_segment_objects",
+    "_transcript_for_window",
+    "compute_visual_similarity",
+    "merge_similar_segments",
+]
+
 
 @dataclass
 class PipelineConfig:
@@ -62,6 +75,7 @@ class PipelineConfig:
 
     model: str = "gemini-4-hydrogen"
     thinking_level: str = "LOW"
+    media_resolution: str = "MEDIA_RESOLUTION_MEDIUM"
     sample_fps: float = 1.0
     segment_sec: float = 2.0
     max_segment_sec: float = 24.0
@@ -78,16 +92,14 @@ class PipelineConfig:
 
 
 @dataclass
-class _SegmentAccumulator:
-    index: int
-    start_sec: float
-    end_sec: float
-    motions: list[float] = field(default_factory=list)
-    sharpnesses: list[float] = field(default_factory=list)
-    best_sharpness: float = -1.0
-    best_visual: Optional[np.ndarray] = None
-    raw_objects: list[tuple[float, DetectedObject]] = field(default_factory=list)
-    brightnesses: list[float] = field(default_factory=list)
+class _LocalPhotoData:
+    resolution: list[int]
+    captured_at: Optional[str]
+    gps: Optional[list[float]]
+    sharpness: float
+    brightness: float
+    yolo_objs: list[DetectedObject]
+    vlm_img: np.ndarray
 
 
 class PreparedBatchItem(BaseModel):
@@ -133,209 +145,103 @@ def _resize_max_width(rgb: np.ndarray, max_w: int = 1024) -> np.ndarray:
     return cv2.resize(rgb, (max_w, int(round(h * scale))), interpolation=cv2.INTER_AREA)
 
 
-def _mean_yaw_deg(yaws: list[float]) -> float:
-    """Circular mean of yaw angles in degrees [-180, 180]."""
-    rads = np.deg2rad(yaws)
-    return round(float(np.rad2deg(np.arctan2(np.mean(np.sin(rads)), np.mean(np.cos(rads))))), 1)
+def _is_dark_obstructed(sharpness: float, brightness: float) -> bool:
+    """Return True for pitch-dark / lens-covered / pocket segments that need no VLM call."""
+    return brightness < 0.04 and sharpness < 0.08
 
 
-def _compress_track_positions(
-    samples: list[tuple[float, DetectedObject]],
+def _assemble_photo_analysis(
+    file_name: str,
+    media_type: MediaType,
     is_360: bool,
-    move_thresh_deg: float = 12.0,
-    move_thresh_flat: float = 0.08,
-) -> list[ObjectPosition]:
-    """Compress a chronological sequence of (timestamp, obj) into [start, end] position spans."""
-    samples_sorted = sorted(samples, key=lambda x: x[0])
-    spans: list[list[tuple[float, DetectedObject]]] = []
-
-    for ts, obj in samples_sorted:
-        if not spans:
-            spans.append([(ts, obj)])
-            continue
-
-        cur_span = spans[-1]
-        ref_obj = cur_span[0][1]
-        stationary = False
-        if is_360 and ref_obj.yaw is not None and ref_obj.pitch is not None and obj.yaw is not None and obj.pitch is not None:
-            stationary = angular_distance_deg(ref_obj.yaw, ref_obj.pitch, obj.yaw, obj.pitch) < move_thresh_deg
-        elif not is_360 and ref_obj.bbox and obj.bbox:
-            rcx = 0.5 * (ref_obj.bbox[0] + ref_obj.bbox[2])
-            rcy = 0.5 * (ref_obj.bbox[1] + ref_obj.bbox[3])
-            ocx = 0.5 * (obj.bbox[0] + obj.bbox[2])
-            ocy = 0.5 * (obj.bbox[1] + obj.bbox[3])
-            stationary = float(np.hypot(rcx - ocx, rcy - ocy)) < move_thresh_flat
-
-        if stationary:
-            cur_span.append((ts, obj))
-        else:
-            spans.append([(ts, obj)])
-
-    result: list[ObjectPosition] = []
-    for sp in spans:
-        t_start = round(sp[0][0], 2)
-        t_end = round(sp[-1][0], 2)
-        if is_360:
-            yaws = [o.yaw for _, o in sp if o.yaw is not None]
-            pitches = [o.pitch for _, o in sp if o.pitch is not None]
-            ws = [o.w for _, o in sp if o.w is not None]
-            hs = [o.h for _, o in sp if o.h is not None]
-            result.append(
-                ObjectPosition(
-                    start=t_start,
-                    end=t_end,
-                    yaw=_mean_yaw_deg(yaws),
-                    pitch=round(float(np.mean(pitches)), 1),
-                    w=round(float(np.mean(ws)), 1),
-                    h=round(float(np.mean(hs)), 1),
-                )
-            )
-        else:
-            boxes = np.array([o.bbox for _, o in sp if o.bbox is not None], dtype=np.float32)
-            mean_box = [round(float(v), 4) for v in np.mean(boxes, axis=0)]
-            result.append(ObjectPosition(start=t_start, end=t_end, bbox=mean_box))
-    return result
-
-
-def _dedup_segment_objects(
-    timestamped_objs: list[tuple[float, DetectedObject]],
-    is_360: bool,
-) -> list[DetectedObject]:
-    """Track objects across frames within a segment and group their time spans & locations."""
-    tracks: list[list[tuple[float, DetectedObject]]] = []
-
-    for ts, obj in sorted(timestamped_objs, key=lambda x: x[0]):
-        best_idx = None
-        best_dist = 35.0 if is_360 else 0.25
-
-        for idx, track in enumerate(tracks):
-            last_obj = track[-1][1]
-            if last_obj.label != obj.label:
-                continue
-            if is_360 and last_obj.yaw is not None and last_obj.pitch is not None and obj.yaw is not None and obj.pitch is not None:
-                d = angular_distance_deg(last_obj.yaw, last_obj.pitch, obj.yaw, obj.pitch)
-                if d < best_dist:
-                    best_dist = d
-                    best_idx = idx
-            elif not is_360 and last_obj.bbox and obj.bbox:
-                rcx = 0.5 * (last_obj.bbox[0] + last_obj.bbox[2])
-                rcy = 0.5 * (last_obj.bbox[1] + last_obj.bbox[3])
-                ocx = 0.5 * (obj.bbox[0] + obj.bbox[2])
-                ocy = 0.5 * (obj.bbox[1] + obj.bbox[3])
-                d = float(np.hypot(rcx - ocx, rcy - ocy))
-                if d < best_dist:
-                    best_dist = d
-                    best_idx = idx
-
-        if best_idx is not None:
-            tracks[best_idx].append((ts, obj))
-        else:
-            tracks.append([(ts, obj)])
-
-    result: list[DetectedObject] = []
-    for track in tracks:
-        best_conf = max((o.confidence or 0.0) for _, o in track)
-        positions = _compress_track_positions(track, is_360=is_360)
-        result.append(
-            DetectedObject(
-                label=track[0][1].label,
-                confidence=round(best_conf, 3),
-                positions=positions,
-            )
+    resolution: list[int],
+    captured_at: Optional[str],
+    gps: Optional[list[float]],
+    sharpness: Optional[float],
+    brightness: Optional[float],
+    yolo_objs: list[DetectedObject],
+    vlm_res: Optional[VlmPhoto360 | VlmPhotoFlat],
+    fallback_summary: str = "VLM skipped (local-only YOLO analysis).",
+) -> MediaAnalysis:
+    if vlm_res is None:
+        return MediaAnalysis(
+            file=file_name,
+            type=media_type,
+            captured_at=captured_at,
+            gps=gps,
+            resolution=resolution,
+            summary=fallback_summary,
+            sharpness=sharpness,
+            brightness=brightness,
+            objects=yolo_objs,
         )
-    result.sort(key=lambda o: o.confidence or 0.0, reverse=True)
-    return result
+
+    objects = (
+        merge_360_objects(yolo_objs, vlm_res.objs)
+        if is_360
+        else merge_flat_objects(yolo_objs, vlm_res.objs)
+    )
+    return MediaAnalysis(
+        file=file_name,
+        type=media_type,
+        captured_at=captured_at,
+        gps=gps,
+        resolution=resolution,
+        summary=vlm_res.summary,
+        activity=vlm_res.activity or None,
+        camera_mount=vlm_res.mount or None,
+        environment=vlm_res.env or None,
+        tags=vlm_res.tags,
+        sharpness=sharpness,
+        brightness=brightness,
+        objects=objects,
+    )
 
 
-def _transcript_for_window(chunks: list[TranscriptChunk], start_sec: float, end_sec: float) -> str:
-    texts = [c.text for c in chunks if c.end_sec > start_sec and c.start_sec < end_sec]
-    return " ".join(texts).strip()
-
-
-def compute_visual_similarity(img_a: Optional[np.ndarray], img_b: Optional[np.ndarray]) -> float:
-    """Compute HSV color-histogram correlation in [0.0, 1.0] between two RGB images."""
-    if img_a is None or img_b is None:
-        return 0.0
-    a = img_a[28:] if img_a.shape[0] > 60 else img_a
-    b = img_b[28:] if img_b.shape[0] > 60 else img_b
-    hsv_a = cv2.cvtColor(a, cv2.COLOR_RGB2HSV)
-    hsv_b = cv2.cvtColor(b, cv2.COLOR_RGB2HSV)
-    hist_a = cv2.calcHist([hsv_a], [0, 1], None, [24, 16], [0, 180, 0, 256])
-    hist_b = cv2.calcHist([hsv_b], [0, 1], None, [24, 16], [0, 180, 0, 256])
-    cv2.normalize(hist_a, hist_a, 0, 1, cv2.NORM_MINMAX)
-    cv2.normalize(hist_b, hist_b, 0, 1, cv2.NORM_MINMAX)
-    corr = float(cv2.compareHist(hist_a, hist_b, cv2.HISTCMP_CORREL))
-    return max(0.0, min(1.0, corr))
-
-
-def _major_subjects(objs: list[DetectedObject], is_360: bool) -> set[str]:
-    """Return high-confidence, prominent object labels (ignores tiny/fleeting background flicker)."""
-    major: set[str] = set()
-    for o in objs:
-        if (o.confidence or 0.0) < 0.65:
-            continue
-        if is_360:
-            w = o.w if o.w is not None else max((p.w or 0.0 for p in (o.positions or [])), default=0.0)
-            if w >= 18.0:
-                major.add(o.label)
-        else:
-            boxes = [o.bbox] if o.bbox is not None else [p.bbox for p in (o.positions or []) if p.bbox is not None]
-            if any((b[2] - b[0]) >= 0.15 for b in boxes):
-                major.add(o.label)
-    return major
-
-
-def _yolo_sets_similar(
-    objs_a: list[DetectedObject], objs_b: list[DetectedObject], is_360: bool = True
-) -> bool:
-    """Return True if prominent subjects did not change between two adjacent windows."""
-    return _major_subjects(objs_a, is_360=is_360) == _major_subjects(objs_b, is_360=is_360)
-
-
-def merge_similar_segments(
-    accs: list[_SegmentAccumulator],
-    transcript_chunks: list[TranscriptChunk],
+def _build_video_segment(
+    start_sec: float,
+    end_sec: float,
     is_360: bool,
-    max_segment_sec: float = 24.0,
-    similarity_threshold: float = 0.72,
-) -> list[_SegmentAccumulator]:
-    """Merge consecutive visually- and YOLO-similar base windows up to max_segment_sec."""
-    if len(accs) <= 1 or max_segment_sec <= 0 or similarity_threshold >= 1.0:
-        return accs
+    metrics: tuple[float, float, float, float],
+    yolo_objs: list[DetectedObject],
+    audio_info: Optional[AudioInfo],
+    vseg: Optional[object],
+) -> VideoSegment:
+    mot, stab, shp, brt = metrics
+    if vseg is None:
+        is_dark = _is_dark_obstructed(shp, brt)
+        return VideoSegment(
+            start=start_sec,
+            end=end_sec,
+            description="Very dark or lens obstructed." if is_dark else "VLM skipped (local-only analysis).",
+            lighting="dark" if is_dark else None,
+            motion=mot,
+            stability=stab,
+            sharpness=shp,
+            brightness=brt,
+            audio=audio_info,
+            objects=yolo_objs,
+        )
 
-    merged: list[_SegmentAccumulator] = [accs[0]]
-    prev_objs = _dedup_segment_objects(accs[0].raw_objects, is_360=is_360)
-    prev_has_speech = bool(_transcript_for_window(transcript_chunks, accs[0].start_sec, accs[0].end_sec))
-
-    for curr in accs[1:]:
-        prev = merged[-1]
-        curr_objs = _dedup_segment_objects(curr.raw_objects, is_360=is_360)
-        curr_has_speech = bool(_transcript_for_window(transcript_chunks, curr.start_sec, curr.end_sec))
-
-        within_max = (curr.end_sec - prev.start_sec) <= max_segment_sec + 1e-6
-        vis_sim = compute_visual_similarity(prev.best_visual, curr.best_visual)
-        objs_same = _yolo_sets_similar(prev_objs, curr_objs, is_360=is_360)
-        speech_started = (not prev_has_speech) and curr_has_speech
-
-        if within_max and vis_sim >= similarity_threshold and objs_same and not speech_started:
-            prev.end_sec = curr.end_sec
-            prev.motions.extend(curr.motions)
-            prev.sharpnesses.extend(curr.sharpnesses)
-            prev.brightnesses.extend(curr.brightnesses)
-            prev.raw_objects.extend(curr.raw_objects)
-            if curr.best_sharpness > prev.best_sharpness and curr.best_visual is not None:
-                prev.best_sharpness = curr.best_sharpness
-                prev.best_visual = curr.best_visual
-            prev_objs = _dedup_segment_objects(prev.raw_objects, is_360=is_360)
-            prev_has_speech = prev_has_speech or curr_has_speech
-        else:
-            merged.append(curr)
-            prev_objs = curr_objs
-            prev_has_speech = curr_has_speech
-
-    for new_idx, acc in enumerate(merged):
-        acc.index = new_idx
-    return merged
+    if audio_info is not None and vseg.sounds:
+        audio_info = audio_info.model_copy(update={"sounds": vseg.sounds})
+    merged_objs = (
+        merge_360_objects(yolo_objs, vseg.objs, seg_window=(start_sec, end_sec))
+        if is_360
+        else merge_flat_objects(yolo_objs, vseg.objs, seg_window=(start_sec, end_sec))
+    )
+    return VideoSegment(
+        start=start_sec,
+        end=end_sec,
+        description=vseg.desc,
+        lighting=vseg.light or None,
+        motion=mot,
+        stability=stab,
+        sharpness=shp,
+        brightness=brt,
+        audio=audio_info,
+        objects=merged_objs,
+    )
 
 
 def _assemble_video_analysis(
@@ -349,74 +255,39 @@ def _assemble_video_analysis(
     vlm_batches: list[VlmVideoBatch360 | VlmVideoBatchFlat],
 ) -> MediaAnalysis:
     vlm_seg_map: dict[int, object] = {}
-    overall_descriptions: list[str] = []
-    activities: list[str] = []
-    camera_mounts: list[str] = []
-    environments: list[str] = []
-    all_tags: list[str] = []
+    summaries, activities, mounts, envs, all_tags = [], [], [], [], []
 
     for res in vlm_batches:
-        if res.overall_description:
-            overall_descriptions.append(res.overall_description)
+        if res.summary:
+            summaries.append(res.summary)
         if res.activity:
             activities.append(res.activity)
-        if res.camera_mount:
-            camera_mounts.append(res.camera_mount)
-        if res.environment:
-            environments.append(res.environment)
+        if res.mount:
+            mounts.append(res.mount)
+        if res.env:
+            envs.append(res.env)
         all_tags.extend(res.tags)
-        for vseg in res.segments:
-            vlm_seg_map[vseg.segment_index] = vseg
+        for vseg in res.segs:
+            vlm_seg_map[vseg.idx] = vseg
 
-    final_segments: list[VideoSegment] = []
-    for seg_idx, start_sec, end_sec in seg_windows:
-        vseg = vlm_seg_map.get(seg_idx)
-        audio_info = seg_audio.get(seg_idx)
-        mot, stab, shp, brt = seg_metrics[seg_idx]
-        if vseg is not None:
-            if audio_info is not None and vseg.sound_events:
-                audio_info = audio_info.model_copy(update={"sounds": vseg.sound_events})
-            merged_objs = (
-                merge_360_objects(seg_yolo[seg_idx], vseg.objects, seg_window=(start_sec, end_sec))
-                if is_360
-                else merge_flat_objects(seg_yolo[seg_idx], vseg.objects, seg_window=(start_sec, end_sec))
-            )
-            final_segments.append(
-                VideoSegment(
-                    start=start_sec,
-                    end=end_sec,
-                    description=vseg.scene_description,
-                    environment=vseg.environment or None,
-                    lighting=vseg.lighting or None,
-                    motion=mot,
-                    stability=stab,
-                    sharpness=shp,
-                    brightness=brt,
-                    audio=audio_info,
-                    objects=merged_objs,
-                )
-            )
-        else:
-            final_segments.append(
-                VideoSegment(
-                    start=start_sec,
-                    end=end_sec,
-                    description="VLM skipped (local-only analysis).",
-                    motion=mot,
-                    stability=stab,
-                    sharpness=shp,
-                    brightness=brt,
-                    audio=audio_info,
-                    objects=seg_yolo[seg_idx],
-                )
-            )
+    final_segments = [
+        _build_video_segment(
+            start_sec=start_sec,
+            end_sec=end_sec,
+            is_360=is_360,
+            metrics=seg_metrics[seg_idx],
+            yolo_objs=seg_yolo[seg_idx],
+            audio_info=seg_audio.get(seg_idx),
+            vseg=vlm_seg_map.get(seg_idx),
+        )
+        for seg_idx, start_sec, end_sec in seg_windows
+    ]
 
     dedup_tags = list(dict.fromkeys(t.strip().lower() for t in all_tags if t.strip()))
-    overall_desc = (
-        " ".join(overall_descriptions)
-        if overall_descriptions
-        else "VLM skipped (local-only analysis)."
+    all_dark = bool(seg_windows) and all(
+        _is_dark_obstructed(seg_metrics[i][2], seg_metrics[i][3]) for i, _, _ in seg_windows
     )
+    fallback = "Very dark or lens obstructed footage." if all_dark else "VLM skipped (local-only analysis)."
 
     return MediaAnalysis(
         file=item.source_path.name,
@@ -427,10 +298,10 @@ def _assemble_video_analysis(
         resolution=[meta.width, meta.height],
         duration=meta.duration_sec,
         fps=meta.fps,
-        summary=overall_desc,
+        summary=" ".join(summaries) if summaries else fallback,
         activity=activities[0] if activities else None,
-        camera_mount=camera_mounts[0] if camera_mounts else None,
-        environment=environments[0] if environments else None,
+        camera_mount=mounts[0] if mounts else None,
+        environment=envs[0] if envs else None,
         tags=dedup_tags,
         segments=final_segments,
     )
@@ -446,8 +317,79 @@ class MediaAnalyzerPipeline:
         self.gemini = (
             None
             if config.skip_vlm
-            else GeminiAnalyzer(model=config.model, thinking_level=config.thinking_level)
+            else GeminiAnalyzer(
+                model=config.model,
+                thinking_level=config.thinking_level,
+                media_resolution=config.media_resolution,
+            )
         )
+
+    def _run_local_photo(self, item: MediaItem) -> _LocalPhotoData:
+        is_360 = item.media_type == "photo_360"
+        captured_at, gps = extract_photo_metadata(item.source_path)
+        rgb = load_photo(item.analysis_path)
+        h, w = rgb.shape[:2]
+
+        if is_360:
+            layout: Layout360 = self.config.layout_360_override or "dual_fisheye_sbs"
+            views = project_all_views(rgb, layout=layout, out_w=640, out_h=480)
+            yolo_objs = self.yolo.detect_360(views)
+            sharpness = float(np.mean([compute_sharpness(f) for _, f in views]))
+            brightness = float(np.mean([compute_brightness(f) for _, f in views]))
+            vlm_img = make_contact_sheet(views, header_text=f"{item.clip_id} (360 photo)")
+            if self.config.save_debug_sheets:
+                self.config.save_debug_sheets.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(vlm_img).save(self.config.save_debug_sheets / f"{item.clip_id}_sheet.jpg")
+        else:
+            yolo_objs = self.yolo.detect_flat(rgb)
+            sharpness = compute_sharpness(rgb)
+            brightness = compute_brightness(rgb)
+            vlm_img = _resize_max_width(rgb, max_w=1280)
+
+        return _LocalPhotoData(
+            resolution=[w, h],
+            captured_at=captured_at,
+            gps=gps,
+            sharpness=round(sharpness, 3),
+            brightness=round(brightness, 3),
+            yolo_objs=yolo_objs,
+            vlm_img=vlm_img,
+        )
+
+    def _process_video_frame(
+        self,
+        item: MediaItem,
+        ts: float,
+        rgb: np.ndarray,
+        is_360: bool,
+        layout: Layout360,
+        acc: _SegmentAccumulator,
+    ) -> None:
+        if is_360:
+            views = project_all_views(rgb, layout=layout, out_w=640, out_h=480)
+            sharp = float(np.mean([compute_sharpness(f) for _, f in views]))
+            bright = float(np.mean([compute_brightness(f) for _, f in views]))
+            objs = self.yolo.detect_360(views)
+            visual = (
+                make_contact_sheet(
+                    views,
+                    header_text=f"{item.clip_id} | {acc.start_sec:.1f}s - {acc.end_sec:.1f}s (t={ts:.1f}s)",
+                )
+                if sharp > acc.best_sharpness
+                else None
+            )
+        else:
+            sharp = compute_sharpness(rgb)
+            bright = compute_brightness(rgb)
+            objs = self.yolo.detect_flat(rgb)
+            visual = _resize_max_width(rgb, max_w=1024) if sharp > acc.best_sharpness else None
+
+        acc.sharpnesses.append(sharp)
+        acc.brightnesses.append(bright)
+        acc.raw_objects.extend((ts, o) for o in objs)
+        if visual is not None:
+            acc.best_sharpness = sharp
+            acc.best_visual = visual
 
     def _run_local_video(self, item: MediaItem):
         is_360 = item.media_type == "video_360"
@@ -455,9 +397,11 @@ class MediaAnalyzerPipeline:
         layout: Layout360 = self.config.layout_360_override or meta.layout_360 or "dual_fisheye_sbs"
 
         audio_16k = extract_audio_mono_16k(item.analysis_path) if meta.has_audio else None
-        transcript_chunks: list[TranscriptChunk] = []
-        if audio_16k is not None and self.whisper is not None:
-            transcript_chunks = self.whisper.transcribe(audio_16k)
+        transcript_chunks: list[TranscriptChunk] = (
+            self.whisper.transcribe(audio_16k)
+            if audio_16k is not None and self.whisper is not None
+            else []
+        )
 
         seg_len = max(1.0, self.config.segment_sec)
         accumulators: dict[int, _SegmentAccumulator] = {}
@@ -474,40 +418,12 @@ class MediaAnalyzerPipeline:
                 acc = _SegmentAccumulator(index=seg_idx, start_sec=start_s, end_sec=end_s)
                 accumulators[seg_idx] = acc
 
-            motion = compute_motion(prev_rgb, rgb)
+            acc.motions.append(compute_motion(prev_rgb, rgb))
             prev_rgb = rgb
-            acc.motions.append(motion)
+            self._process_video_frame(item, ts, rgb, is_360, layout, acc)
 
-            if is_360:
-                views_and_frames = project_all_views(rgb, layout=layout, out_w=640, out_h=480)
-                sharp = float(np.mean([compute_sharpness(f) for _, f in views_and_frames]))
-                bright = float(np.mean([compute_brightness(f) for _, f in views_and_frames]))
-                objs = self.yolo.detect_360(views_and_frames)
-                acc.sharpnesses.append(sharp)
-                acc.brightnesses.append(bright)
-                for o in objs:
-                    acc.raw_objects.append((ts, o))
-                if sharp > acc.best_sharpness:
-                    acc.best_sharpness = sharp
-                    acc.best_visual = make_contact_sheet(
-                        views_and_frames,
-                        header_text=f"{item.clip_id} | {acc.start_sec:.1f}s - {acc.end_sec:.1f}s (t={ts:.1f}s)",
-                    )
-            else:
-                sharp = compute_sharpness(rgb)
-                bright = compute_brightness(rgb)
-                objs = self.yolo.detect_flat(rgb)
-                acc.sharpnesses.append(sharp)
-                acc.brightnesses.append(bright)
-                for o in objs:
-                    acc.raw_objects.append((ts, o))
-                if sharp > acc.best_sharpness:
-                    acc.best_sharpness = sharp
-                    acc.best_visual = _resize_max_width(rgb, max_w=1024)
-
-        ordered_accs = [accumulators[k] for k in sorted(accumulators.keys())]
         ordered_accs = merge_similar_segments(
-            ordered_accs,
+            [accumulators[k] for k in sorted(accumulators.keys())],
             transcript_chunks=transcript_chunks,
             is_360=is_360,
             max_segment_sec=self.config.max_segment_sec,
@@ -559,7 +475,10 @@ class MediaAnalyzerPipeline:
         for acc in batch:
             if acc.best_visual is None:
                 continue
-            mot, _stab, shp, _brt = seg_metrics[acc.index]
+            mot, _stab, shp, brt = seg_metrics[acc.index]
+            if _is_dark_obstructed(shp, brt):
+                continue
+            audio = seg_audio.get(acc.index)
             payloads.append(
                 {
                     "segment_index": acc.index,
@@ -567,8 +486,8 @@ class MediaAnalyzerPipeline:
                     "end_sec": acc.end_sec,
                     "motion_score": mot,
                     "sharpness_score": shp,
-                    "transcript": (seg_audio[acc.index].transcript or "") if acc.index in seg_audio else "",
-                    "audio_rms_energy": seg_audio[acc.index].energy if acc.index in seg_audio else 0.0,
+                    "transcript": (audio.transcript or "") if audio else "",
+                    "audio_rms_energy": audio.energy if audio else 0.0,
                     "yolo_objects": seg_yolo[acc.index],
                 }
             )
@@ -586,54 +505,25 @@ class MediaAnalyzerPipeline:
 
     def _analyze_photo(self, item: MediaItem) -> MediaAnalysis:
         is_360 = item.media_type == "photo_360"
-        captured_at, gps = extract_photo_metadata(item.source_path)
-        rgb = load_photo(item.analysis_path)
-        h, w = rgb.shape[:2]
-
-        if is_360:
-            layout: Layout360 = self.config.layout_360_override or "dual_fisheye_sbs"
-            views_and_frames = project_all_views(rgb, layout=layout, out_w=640, out_h=480)
-            yolo_objs = self.yolo.detect_360(views_and_frames)
-            sharpness = float(np.mean([compute_sharpness(f) for _, f in views_and_frames]))
-            brightness = float(np.mean([compute_brightness(f) for _, f in views_and_frames]))
-            vlm_img = make_contact_sheet(views_and_frames, header_text=f"{item.clip_id} (360 photo)")
-
-            if self.config.save_debug_sheets:
-                self.config.save_debug_sheets.mkdir(parents=True, exist_ok=True)
-                Image.fromarray(vlm_img).save(self.config.save_debug_sheets / f"{item.clip_id}_sheet.jpg")
-        else:
-            yolo_objs = self.yolo.detect_flat(rgb)
-            sharpness = compute_sharpness(rgb)
-            brightness = compute_brightness(rgb)
-            vlm_img = _resize_max_width(rgb, max_w=1280)
-
+        local = self._run_local_photo(item)
+        vlm_res: Optional[VlmPhoto360 | VlmPhotoFlat] = None
         if self.gemini is not None:
-            if is_360:
-                vlm_res = self.gemini.describe_photo_360(vlm_img, yolo_objs)
-                objects = merge_360_objects(yolo_objs, vlm_res.objects)
-            else:
-                vlm_res = self.gemini.describe_photo_flat(vlm_img, yolo_objs)
-                objects = merge_flat_objects(yolo_objs, vlm_res.objects)
-            overall, env, tags = vlm_res.overall_description, vlm_res.environment, vlm_res.tags
-            activity, camera_mount = vlm_res.activity or None, vlm_res.camera_mount or None
-        else:
-            objects, overall, env, tags = yolo_objs, "VLM skipped (local-only YOLO analysis).", "", []
-            activity, camera_mount = None, None
-
-        return MediaAnalysis(
-            file=item.source_path.name,
-            type=item.media_type,
-            captured_at=captured_at,
-            gps=gps,
-            resolution=[w, h],
-            summary=overall,
-            activity=activity,
-            camera_mount=camera_mount,
-            environment=env or None,
-            tags=tags,
-            sharpness=round(sharpness, 3),
-            brightness=round(brightness, 3),
-            objects=objects,
+            vlm_res = (
+                self.gemini.describe_photo_360(local.vlm_img, local.yolo_objs)
+                if is_360
+                else self.gemini.describe_photo_flat(local.vlm_img, local.yolo_objs)
+            )
+        return _assemble_photo_analysis(
+            file_name=item.source_path.name,
+            media_type=item.media_type,
+            is_360=is_360,
+            resolution=local.resolution,
+            captured_at=local.captured_at,
+            gps=local.gps,
+            sharpness=local.sharpness,
+            brightness=local.brightness,
+            yolo_objs=local.yolo_objs,
+            vlm_res=vlm_res,
         )
 
     def _analyze_video(self, item: MediaItem) -> MediaAnalysis:
@@ -648,17 +538,18 @@ class MediaAnalyzerPipeline:
                 payloads, images = self._video_payloads_and_images(batch, seg_yolo, seg_audio, seg_metrics)
                 if not payloads:
                     continue
-                if is_360:
-                    vlm_batches.append(self.gemini.describe_video_360(payloads, images))
-                else:
-                    vlm_batches.append(self.gemini.describe_video_flat(payloads, images))
+                res = (
+                    self.gemini.describe_video_360(payloads, images)
+                    if is_360
+                    else self.gemini.describe_video_flat(payloads, images)
+                )
+                vlm_batches.append(res)
 
-        seg_windows = [(a.index, a.start_sec, a.end_sec) for a in ordered_accs]
         return _assemble_video_analysis(
             item=item,
             meta=meta,
             is_360=is_360,
-            seg_windows=seg_windows,
+            seg_windows=[(a.index, a.start_sec, a.end_sec) for a in ordered_accs],
             seg_yolo=seg_yolo,
             seg_audio=seg_audio,
             seg_metrics=seg_metrics,
@@ -679,25 +570,13 @@ class MediaAnalyzerPipeline:
         is_360 = item.media_type in ("photo_360", "video_360")
 
         if is_photo:
-            captured_at, gps = extract_photo_metadata(item.source_path)
-            rgb = load_photo(item.analysis_path)
-            h, w = rgb.shape[:2]
+            local = self._run_local_photo(item)
             key = f"{item.clip_id}::photo"
-            if is_360:
-                layout: Layout360 = self.config.layout_360_override or "dual_fisheye_sbs"
-                views_and_frames = project_all_views(rgb, layout=layout, out_w=640, out_h=480)
-                yolo_objs = self.yolo.detect_360(views_and_frames)
-                sharpness = float(np.mean([compute_sharpness(f) for _, f in views_and_frames]))
-                brightness = float(np.mean([compute_brightness(f) for _, f in views_and_frames]))
-                vlm_img = make_contact_sheet(views_and_frames, header_text=f"{item.clip_id} (360 photo)")
-                entry = self.gemini.build_batch_entry_photo_360(key, vlm_img, yolo_objs)
-            else:
-                yolo_objs = self.yolo.detect_flat(rgb)
-                sharpness = compute_sharpness(rgb)
-                brightness = compute_brightness(rgb)
-                vlm_img = _resize_max_width(rgb, max_w=1280)
-                entry = self.gemini.build_batch_entry_photo_flat(key, vlm_img, yolo_objs)
-
+            entry = (
+                self.gemini.build_batch_entry_photo_360(key, local.vlm_img, local.yolo_objs)
+                if is_360
+                else self.gemini.build_batch_entry_photo_flat(key, local.vlm_img, local.yolo_objs)
+            )
             jsonl_fp.write(json.dumps(entry) + "\n")
             return PreparedBatchItem(
                 clip_id=item.clip_id,
@@ -707,13 +586,13 @@ class MediaAnalyzerPipeline:
                 out_file=str(out_file),
                 is_360=is_360,
                 is_photo=True,
-                resolution=[w, h],
+                resolution=local.resolution,
                 request_keys=[key],
-                captured_at=captured_at,
-                gps=gps,
-                photo_sharpness=round(sharpness, 3),
-                photo_brightness=round(brightness, 3),
-                photo_yolo=yolo_objs,
+                captured_at=local.captured_at,
+                gps=local.gps,
+                photo_sharpness=local.sharpness,
+                photo_brightness=local.brightness,
+                photo_yolo=local.yolo_objs,
             )
 
         meta, ordered_accs, seg_yolo, seg_audio, seg_metrics = self._run_local_video(item)
@@ -764,36 +643,26 @@ class MediaAnalyzerPipeline:
         proxy_path = Path(prepared.proxy_path) if prepared.proxy_path else None
 
         if prepared.is_photo:
-            key = prepared.request_keys[0]
-            text = raw_responses.get(key)
+            text = raw_responses.get(prepared.request_keys[0])
+            vlm_res: Optional[VlmPhoto360 | VlmPhotoFlat] = None
             if text:
-                if prepared.is_360:
-                    vlm_res = VlmPhoto360.model_validate_json(text)
-                    objects = merge_360_objects(prepared.photo_yolo, vlm_res.objects)
-                else:
-                    vlm_res = VlmPhotoFlat.model_validate_json(text)
-                    objects = merge_flat_objects(prepared.photo_yolo, vlm_res.objects)
-                overall, env, tags = vlm_res.overall_description, vlm_res.environment, vlm_res.tags
-                activity, camera_mount = vlm_res.activity or None, vlm_res.camera_mount or None
-            else:
-                objects = prepared.photo_yolo
-                overall, env, tags = "Batch response missing for this photo.", "", []
-                activity, camera_mount = None, None
-
-            return MediaAnalysis(
-                file=src_path.name,
-                type=prepared.media_type,
+                vlm_res = (
+                    VlmPhoto360.model_validate_json(text)
+                    if prepared.is_360
+                    else VlmPhotoFlat.model_validate_json(text)
+                )
+            return _assemble_photo_analysis(
+                file_name=src_path.name,
+                media_type=prepared.media_type,
+                is_360=prepared.is_360,
+                resolution=prepared.resolution,
                 captured_at=prepared.captured_at,
                 gps=prepared.gps,
-                resolution=prepared.resolution,
-                summary=overall,
-                activity=activity,
-                camera_mount=camera_mount,
-                environment=env or None,
-                tags=tags,
                 sharpness=prepared.photo_sharpness,
                 brightness=prepared.photo_brightness,
-                objects=objects,
+                yolo_objs=prepared.photo_yolo,
+                vlm_res=vlm_res,
+                fallback_summary="Batch response missing for this photo.",
             )
 
         item = MediaItem(
@@ -813,15 +682,12 @@ class MediaAnalyzerPipeline:
             captured_at=prepared.captured_at,
             gps=prepared.gps,
         )
-        vlm_batches: list[VlmVideoBatch360 | VlmVideoBatchFlat] = []
-        for key in prepared.request_keys:
-            text = raw_responses.get(key)
-            if not text:
-                continue
-            if prepared.is_360:
-                vlm_batches.append(VlmVideoBatch360.model_validate_json(text))
-            else:
-                vlm_batches.append(VlmVideoBatchFlat.model_validate_json(text))
+        vlm_cls = VlmVideoBatch360 if prepared.is_360 else VlmVideoBatchFlat
+        vlm_batches = [
+            vlm_cls.model_validate_json(raw_responses[k])
+            for k in prepared.request_keys
+            if raw_responses.get(k)
+        ]
 
         return _assemble_video_analysis(
             item=item,

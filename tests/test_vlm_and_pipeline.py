@@ -358,6 +358,112 @@ def test_gemini_call_with_retry_recovers_from_transient_error():
     assert analyzer.total_usage.calls == 1
 
 
+def test_format_yolo_anchors_concise_and_lossless():
+    from video_analyzer.vlm import format_yolo_anchors
+
+    obj_360 = DetectedObject(
+        label="person",
+        positions=[
+            ObjectPosition(start=0.0, end=4.0, yaw=10.5, pitch=-5.0, w=40.0, h=60.0),
+            ObjectPosition(start=5.0, end=8.0, yaw=30.0, pitch=-4.0, w=38.0, h=58.0),
+        ],
+    )
+    out_360 = format_yolo_anchors([obj_360], is_360=True)
+    assert out_360 == "person@(10.5,-5.0 40.0x60.0 [0.0-4.0s])->(30.0,-4.0 38.0x58.0 [5.0-8.0s])"
+
+    obj_flat = DetectedObject(label="dog", bbox=[0.1, 0.2, 0.3, 0.5])
+    assert format_yolo_anchors([obj_flat], is_360=False) == "dog@[0.1, 0.2, 0.3, 0.5]"
+    assert format_yolo_anchors([], is_360=True) == "none"
+
+
+def test_batch_jsonl_prepare_parse_and_finalize(tmp_path: Path):
+    import io
+    import pytest
+
+    from video_analyzer.vlm import GeminiAnalyzer, parse_batch_output_jsonl
+
+    img_path = tmp_path / "flower.jpg"
+    Image.fromarray(np.full((64, 80, 3), 140, dtype=np.uint8)).save(img_path)
+
+    cfg = PipelineConfig(skip_vlm=True, skip_whisper=True, thinking_level="MINIMAL")
+    pipeline = MediaAnalyzerPipeline(cfg)
+    pipeline.yolo = MagicMock()
+    pipeline.yolo.detect_flat.return_value = [
+        DetectedObject(label="potted plant", bbox=[0.2, 0.2, 0.6, 0.8], confidence=0.9)
+    ]
+    pipeline.gemini = GeminiAnalyzer(api_key="test-key", thinking_level="MINIMAL")
+
+    item = MediaItem(clip_id="flower", media_type="photo_flat", source_path=img_path, analysis_path=img_path)
+    out_file = tmp_path / "flower_analysis.json"
+    buf = io.StringIO()
+    prepared = pipeline.prepare_batch_item(item, out_file, buf)
+
+    # Verify serialized JSONL request entry
+    req_entry = json.loads(buf.getvalue().strip())
+    assert req_entry["key"] == "flower::photo"
+    gen_cfg = req_entry["request"]["generation_config"]
+    assert gen_cfg["thinking_config"] == {"thinking_level": "MINIMAL"}
+    assert gen_cfg["response_mime_type"] == "application/json"
+    assert "response_schema" in gen_cfg
+
+    # Simulate Batch API JSONL response output
+    fake_model_json = json.dumps(
+        {
+            "overall_description": "A red flower in a pot.",
+            "environment": "Indoor table",
+            "lighting": "daylight",
+            "tags": ["flower", "indoor"],
+            "objects": [
+                {
+                    "label": "potted plant",
+                    "description": "Red blooming flower in terracotta pot",
+                    "x_min": 0.2,
+                    "y_min": 0.2,
+                    "x_max": 0.6,
+                    "y_max": 0.8,
+                }
+            ],
+        }
+    )
+    batch_out_line = json.dumps(
+        {
+            "key": "flower::photo",
+            "response": {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal thought", "thought": True},
+                                {"text": fake_model_json},
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 1000,
+                    "candidatesTokenCount": 200,
+                    "thoughtsTokenCount": 50,
+                },
+            },
+        }
+    ).encode("utf-8")
+
+    raw_responses, usage = parse_batch_output_jsonl(batch_out_line)
+    assert usage.input_tokens == 1000
+    assert usage.output_tokens == 200
+    assert usage.thought_tokens == 50
+    # Batch API is 50% off standard pricing
+    assert usage.estimate_cost_usd("gemini-4-hydrogen", batch=True) == pytest.approx(
+        0.5 * usage.estimate_cost_usd("gemini-4-hydrogen", batch=False), abs=1e-9
+    )
+
+    final = pipeline.finalize_batch_item(prepared, raw_responses)
+    assert final.file == "flower.jpg"
+    assert final.summary == "A red flower in a pot."
+    assert final.objects is not None and final.objects[0].description == "Red blooming flower in terracotta pot"
+
+
+
 
 
 

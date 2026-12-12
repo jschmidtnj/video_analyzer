@@ -1,16 +1,19 @@
-"""Gemini 4 Hydrogen VLM client for objective 360-degree and flat scene descriptions."""
+"""Gemini 4 Hydrogen VLM client (interactive & Batch API) for objective media descriptions."""
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 import io
 import json
 import os
+from pathlib import Path
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 from google import genai
+from google.genai import _transformers as genai_transformers
 from google.genai import errors as genai_errors
 from google.genai import types
 from PIL import Image
@@ -103,6 +106,48 @@ def _rgb_to_jpeg_bytes(rgb: np.ndarray, quality: int = 82) -> bytes:
     return buf.getvalue()
 
 
+def format_yolo_anchors(objs: list[DetectedObject], is_360: bool) -> str:
+    """Format YOLO detections into a concise, readable anchor string with zero coordinate loss."""
+    if not objs:
+        return "none"
+    parts: list[str] = []
+    for o in objs:
+        if is_360:
+            if o.positions:
+                pos_strs = [
+                    f"({p.yaw},{p.pitch} {p.w}x{p.h} [{p.start}-{p.end}s])"
+                    for p in o.positions
+                ]
+                parts.append(f"{o.label}@{'->'.join(pos_strs)}")
+            elif o.yaw is not None and o.pitch is not None:
+                parts.append(f"{o.label}@({o.yaw},{o.pitch} {o.w}x{o.h})")
+        else:
+            if o.positions:
+                pos_strs = [
+                    f"({p.bbox} [{p.start}-{p.end}s])"
+                    for p in o.positions
+                    if p.bbox is not None
+                ]
+                if pos_strs:
+                    parts.append(f"{o.label}@{'->'.join(pos_strs)}")
+            elif o.bbox is not None:
+                parts.append(f"{o.label}@{o.bbox}")
+    return "; ".join(parts) if parts else "none"
+
+
+def format_segment_meta(payload: dict, is_360: bool) -> str:
+    """Format per-segment local metadata concisely for the VLM prompt."""
+    yolo_objs: list[DetectedObject] = payload.get("yolo_objects", [])
+    anchors = format_yolo_anchors(yolo_objs, is_360=is_360)
+    transcript = payload.get("transcript", "")
+    speech_part = f' speech="{transcript}"' if transcript else ""
+    return (
+        f"seg={payload['segment_index']} t={payload['start_sec']}-{payload['end_sec']}s "
+        f"motion={payload['motion_score']} sharp={payload['sharpness_score']} "
+        f"audio={payload['audio_rms_energy']}{speech_part} | yolo: {anchors}"
+    )
+
+
 _SYSTEM_INSTRUCTION = (
     "You are an objective visual scene observer producing concise, structured factual metadata for a video library. "
     "Describe ONLY what is visibly present and happening in 1-2 short sentences per segment. "
@@ -117,6 +162,14 @@ MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (0.30, 2.50),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
+}
+
+_BATCH_TERMINAL_STATES = {
+    "JOB_STATE_SUCCEEDED",
+    "JOB_STATE_FAILED",
+    "JOB_STATE_CANCELLED",
+    "JOB_STATE_EXPIRED",
+    "JOB_STATE_PARTIALLY_SUCCEEDED",
 }
 
 
@@ -144,13 +197,159 @@ class TokenUsage:
         self.output_tokens += int(getattr(meta, "candidates_token_count", 0) or 0)
         self.thought_tokens += int(getattr(meta, "thoughts_token_count", 0) or 0)
 
-    def estimate_cost_usd(self, model: str) -> Optional[float]:
+    def record_usage_dict(self, usage_meta: Optional[dict]) -> None:
+        self.calls += 1
+        if not usage_meta:
+            return
+        self.input_tokens += int(usage_meta.get("promptTokenCount", 0) or 0)
+        self.output_tokens += int(usage_meta.get("candidatesTokenCount", 0) or 0)
+        self.thought_tokens += int(usage_meta.get("thoughtsTokenCount", 0) or 0)
+
+    def estimate_cost_usd(self, model: str, batch: bool = False) -> Optional[float]:
         pricing = MODEL_PRICING_PER_M.get(model)
         if pricing is None:
             return None
         in_rate, out_rate = pricing
+        if batch:
+            in_rate *= 0.5
+            out_rate *= 0.5
         billed_out = self.output_tokens + self.thought_tokens
         return (self.input_tokens / 1_000_000.0) * in_rate + (billed_out / 1_000_000.0) * out_rate
+
+
+def _build_video_360_parts(segment_payloads: list[dict], contact_sheets: list[np.ndarray]) -> list[tuple[str, object]]:
+    """Build ordered ('text'|'jpeg', value) parts for a 360-degree video batch."""
+    parts: list[tuple[str, object]] = [
+        (
+            "text",
+            "Below are sequential segments from a 360-degree video. "
+            "Each image is a labeled 2x2 contact sheet of 4 flat 100-deg FOV views: "
+            "FRONT (yaw=0), RIGHT (yaw=+90), BACK (yaw=180), LEFT (yaw=-90). "
+            "YOLO anchors are given as label@(yaw,pitch wxh [start-ends]). "
+            "For each segment, describe the scene, environment, lighting, and prominent people/objects/landmarks "
+            "with spherical coordinates (yaw_deg [-180,180], pitch_deg [-90,90], angular_width_deg, angular_height_deg). "
+            "Enrich YOLO anchors with appearance/action descriptions and add notable non-YOLO landmarks. "
+            "Never suggest camera angles, edits, or framing.",
+        )
+    ]
+    for payload, sheet in zip(segment_payloads, contact_sheets):
+        parts.append(("text", format_segment_meta(payload, is_360=True)))
+        parts.append(("jpeg", _rgb_to_jpeg_bytes(sheet)))
+    return parts
+
+
+def _build_video_flat_parts(segment_payloads: list[dict], keyframes: list[np.ndarray]) -> list[tuple[str, object]]:
+    parts: list[tuple[str, object]] = [
+        (
+            "text",
+            "Below are sequential segments from a flat 2D video. "
+            "YOLO anchors are given as label@([x_min,y_min,x_max,y_max] [start-ends]). "
+            "For each segment, describe the scene, environment, lighting, and prominent people/objects/landmarks "
+            "with normalized 2D bounding boxes (x_min, y_min, x_max, y_max in [0.0, 1.0]). "
+            "Enrich YOLO anchors with appearance/action descriptions and add notable non-YOLO elements. "
+            "Never suggest camera angles, edits, or framing.",
+        )
+    ]
+    for payload, frame in zip(segment_payloads, keyframes):
+        parts.append(("text", format_segment_meta(payload, is_360=False)))
+        parts.append(("jpeg", _rgb_to_jpeg_bytes(frame)))
+    return parts
+
+
+def _build_photo_360_parts(contact_sheet: np.ndarray, yolo_objects: list[DetectedObject]) -> list[tuple[str, object]]:
+    anchors = format_yolo_anchors(yolo_objects, is_360=True)
+    return [
+        (
+            "text",
+            "This is a labeled 2x2 contact sheet from a 360-degree photo: "
+            "FRONT (yaw=0), RIGHT (yaw=+90), BACK (yaw=180), LEFT (yaw=-90). "
+            "Describe the scene, environment, lighting, tags, and prominent people/objects/landmarks "
+            "with spherical coordinates (yaw_deg, pitch_deg, angular_width_deg, angular_height_deg). "
+            f"Enrich YOLO anchors and add notable landmarks. Never suggest framing or edits.\nYOLO: {anchors}",
+        ),
+        ("jpeg", _rgb_to_jpeg_bytes(contact_sheet)),
+    ]
+
+
+def _build_photo_flat_parts(rgb_image: np.ndarray, yolo_objects: list[DetectedObject]) -> list[tuple[str, object]]:
+    anchors = format_yolo_anchors(yolo_objects, is_360=False)
+    return [
+        (
+            "text",
+            "Describe this photo objectively: environment, lighting, tags, and prominent people/objects/landmarks "
+            "with normalized 2D bounding boxes (x_min, y_min, x_max, y_max in [0.0, 1.0]). "
+            f"Enrich YOLO anchors and add notable elements. Never suggest framing or edits.\nYOLO: {anchors}",
+        ),
+        ("jpeg", _rgb_to_jpeg_bytes(rgb_image)),
+    ]
+
+
+def _parts_to_sdk_contents(parts: list[tuple[str, object]]) -> list:
+    contents: list = []
+    for kind, val in parts:
+        if kind == "text":
+            contents.append(val)
+        else:
+            contents.append(types.Part.from_bytes(data=val, mime_type="image/jpeg"))  # type: ignore[arg-type]
+    return contents
+
+
+def _parts_to_batch_request(
+    key: str,
+    parts: list[tuple[str, object]],
+    schema: type[BaseModel],
+    thinking_level: Optional[str],
+) -> dict:
+    """Serialize a request into a Gemini Batch API JSONL entry."""
+    rest_parts: list[dict] = []
+    for kind, val in parts:
+        if kind == "text":
+            rest_parts.append({"text": val})
+        else:
+            b64 = base64.b64encode(val).decode("ascii")  # type: ignore[arg-type]
+            rest_parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
+
+    schema_dict = genai_transformers.t_schema(None, schema).model_dump(exclude_none=True, mode="json")
+    gen_cfg: dict = {
+        "temperature": 0.2,
+        "response_mime_type": "application/json",
+        "response_schema": schema_dict,
+    }
+    if thinking_level:
+        gen_cfg["thinking_config"] = {"thinking_level": thinking_level}
+
+    return {
+        "key": key,
+        "request": {
+            "system_instruction": {"parts": [{"text": _SYSTEM_INSTRUCTION}]},
+            "contents": [{"role": "user", "parts": rest_parts}],
+            "generation_config": gen_cfg,
+        },
+    }
+
+
+def parse_batch_output_jsonl(raw_bytes: bytes) -> tuple[dict[str, str], TokenUsage]:
+    """Parse Gemini Batch API output JSONL bytes into ({key: response_text}, TokenUsage)."""
+    results: dict[str, str] = {}
+    usage = TokenUsage()
+    for line in raw_bytes.decode("utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        entry = json.loads(line)
+        key = entry.get("key")
+        resp = entry.get("response")
+        if not key or not resp:
+            continue
+        usage.record_usage_dict(resp.get("usageMetadata"))
+        candidates = resp.get("candidates") or []
+        if not candidates:
+            continue
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        if text:
+            results[key] = text
+    return results, usage
 
 
 class GeminiAnalyzer:
@@ -199,7 +398,6 @@ class GeminiAnalyzer:
             except (genai_errors.APIError, ConnectionError, TimeoutError) as exc:
                 last_err = exc
                 status = getattr(exc, "code", None)
-                # Do not retry non-transient 4xx client errors (except 429 rate limit)
                 if isinstance(status, int) and 400 <= status < 500 and status != 429:
                     raise
                 if attempt >= max_retries:
@@ -221,36 +419,15 @@ class GeminiAnalyzer:
             )
         return types.GenerateContentConfig(**cfg_kwargs)
 
+    # --- Interactive single-call helpers ---
+
     def describe_video_360(
         self,
         segment_payloads: list[dict],
         contact_sheets: list[np.ndarray],
     ) -> VlmVideoBatch360:
-        """Analyze a batch of 360-degree video segments using labeled 2x2 contact sheets."""
-        contents: list = [
-            (
-                "Below are sequential time segments from a 360-degree video. "
-                "Each image is a labeled 2x2 contact sheet showing 4 flat 100-degree FOV views: "
-                "FRONT (yaw=0), RIGHT (yaw=+90), BACK (yaw=180), LEFT (yaw=-90). "
-                "For each segment, provide an objective factual description of the scene, environment, lighting, "
-                "and list the visible people, objects, and notable landmarks with their spherical coordinates "
-                "(yaw_deg in [-180, 180], pitch_deg in [-90, 90], angular_width_deg, angular_height_deg). "
-                "Use the provided YOLO detections as accurate spatial anchors and enrich them with appearance/action descriptions, "
-                "and include important non-YOLO visual elements (e.g. ocean, waterfall, road, signs, buildings). "
-                "Never suggest camera angles, edits, or framing."
-            )
-        ]
-
-        for payload, sheet in zip(segment_payloads, contact_sheets):
-            contents.append(f"Segment metadata:\n{json.dumps(payload, indent=None)}")
-            contents.append(
-                types.Part.from_bytes(
-                    data=_rgb_to_jpeg_bytes(sheet),
-                    mime_type="image/jpeg",
-                )
-            )
-
-        resp = self._call_with_retry(contents, VlmVideoBatch360)
+        parts = _build_video_360_parts(segment_payloads, contact_sheets)
+        resp = self._call_with_retry(_parts_to_sdk_contents(parts), VlmVideoBatch360)
         return VlmVideoBatch360.model_validate_json(resp.text)
 
     def describe_video_flat(
@@ -258,29 +435,8 @@ class GeminiAnalyzer:
         segment_payloads: list[dict],
         keyframes: list[np.ndarray],
     ) -> VlmVideoBatchFlat:
-        """Analyze a batch of flat 2D video segments."""
-        contents: list = [
-            (
-                "Below are sequential time segments from a standard flat 2D video. "
-                "For each segment, provide an objective factual description of the scene, environment, lighting, "
-                "and list visible people, objects, and notable landmarks with normalized 2D bounding boxes "
-                "(x_min, y_min, x_max, y_max in [0.0, 1.0]). "
-                "Use the provided YOLO detections as accurate spatial anchors and enrich them with appearance/action descriptions, "
-                "and include important non-YOLO visual elements. "
-                "Never suggest camera angles, edits, or framing."
-            )
-        ]
-
-        for payload, frame in zip(segment_payloads, keyframes):
-            contents.append(f"Segment metadata:\n{json.dumps(payload, indent=None)}")
-            contents.append(
-                types.Part.from_bytes(
-                    data=_rgb_to_jpeg_bytes(frame),
-                    mime_type="image/jpeg",
-                )
-            )
-
-        resp = self._call_with_retry(contents, VlmVideoBatchFlat)
+        parts = _build_video_flat_parts(segment_payloads, keyframes)
+        resp = self._call_with_retry(_parts_to_sdk_contents(parts), VlmVideoBatchFlat)
         return VlmVideoBatchFlat.model_validate_json(resp.text)
 
     def describe_photo_360(
@@ -288,25 +444,8 @@ class GeminiAnalyzer:
         contact_sheet: np.ndarray,
         yolo_objects: list[DetectedObject],
     ) -> VlmPhoto360:
-        """Analyze a 360-degree still photo (.insp) using its labeled 2x2 contact sheet."""
-        yolo_summary = [o.model_dump(exclude_none=True) for o in yolo_objects]
-        contents = [
-            (
-                "This is a labeled 2x2 contact sheet from a 360-degree photo showing 4 flat 100-degree FOV views: "
-                "FRONT (yaw=0), RIGHT (yaw=+90), BACK (yaw=180), LEFT (yaw=-90). "
-                "Provide an objective factual description of the scene, environment, lighting, tags, "
-                "and list visible people, objects, and notable landmarks with spherical coordinates "
-                "(yaw_deg, pitch_deg, angular_width_deg, angular_height_deg). "
-                "Use the provided YOLO detections as spatial anchors and enrich them with descriptions. "
-                "Never suggest framing or edits.\n"
-                f"YOLO detections: {json.dumps(yolo_summary)}"
-            ),
-            types.Part.from_bytes(
-                data=_rgb_to_jpeg_bytes(contact_sheet),
-                mime_type="image/jpeg",
-            ),
-        ]
-        resp = self._call_with_retry(contents, VlmPhoto360)
+        parts = _build_photo_360_parts(contact_sheet, yolo_objects)
+        resp = self._call_with_retry(_parts_to_sdk_contents(parts), VlmPhoto360)
         return VlmPhoto360.model_validate_json(resp.text)
 
     def describe_photo_flat(
@@ -314,24 +453,76 @@ class GeminiAnalyzer:
         rgb_image: np.ndarray,
         yolo_objects: list[DetectedObject],
     ) -> VlmPhotoFlat:
-        """Analyze a flat 2D still photo."""
-        yolo_summary = [o.model_dump(exclude_none=True) for o in yolo_objects]
-        contents = [
-            (
-                "Provide an objective factual description of this photo, including environment, lighting, tags, "
-                "and visible people, objects, and notable landmarks with normalized 2D bounding boxes "
-                "(x_min, y_min, x_max, y_max in [0.0, 1.0]). "
-                "Use the provided YOLO detections as spatial anchors and enrich them with descriptions. "
-                "Never suggest framing or edits.\n"
-                f"YOLO detections: {json.dumps(yolo_summary)}"
-            ),
-            types.Part.from_bytes(
-                data=_rgb_to_jpeg_bytes(rgb_image),
-                mime_type="image/jpeg",
-            ),
-        ]
-        resp = self._call_with_retry(contents, VlmPhotoFlat)
+        parts = _build_photo_flat_parts(rgb_image, yolo_objects)
+        resp = self._call_with_retry(_parts_to_sdk_contents(parts), VlmPhotoFlat)
         return VlmPhotoFlat.model_validate_json(resp.text)
+
+    # --- Batch API helpers ---
+
+    def build_batch_entry_video_360(
+        self, key: str, segment_payloads: list[dict], contact_sheets: list[np.ndarray]
+    ) -> dict:
+        parts = _build_video_360_parts(segment_payloads, contact_sheets)
+        return _parts_to_batch_request(key, parts, VlmVideoBatch360, self.thinking_level)
+
+    def build_batch_entry_video_flat(
+        self, key: str, segment_payloads: list[dict], keyframes: list[np.ndarray]
+    ) -> dict:
+        parts = _build_video_flat_parts(segment_payloads, keyframes)
+        return _parts_to_batch_request(key, parts, VlmVideoBatchFlat, self.thinking_level)
+
+    def build_batch_entry_photo_360(
+        self, key: str, contact_sheet: np.ndarray, yolo_objects: list[DetectedObject]
+    ) -> dict:
+        parts = _build_photo_360_parts(contact_sheet, yolo_objects)
+        return _parts_to_batch_request(key, parts, VlmPhoto360, self.thinking_level)
+
+    def build_batch_entry_photo_flat(
+        self, key: str, rgb_image: np.ndarray, yolo_objects: list[DetectedObject]
+    ) -> dict:
+        parts = _build_photo_flat_parts(rgb_image, yolo_objects)
+        return _parts_to_batch_request(key, parts, VlmPhotoFlat, self.thinking_level)
+
+    def run_batch_jsonl(
+        self,
+        jsonl_path: Path,
+        display_name: str = "video-analyzer-batch",
+        poll_interval_sec: float = 15.0,
+        on_poll: Optional[Callable[[str, str], None]] = None,
+    ) -> tuple[dict[str, str], TokenUsage]:
+        """Upload a JSONL batch file, submit a Gemini Batch job, poll until done, and return results."""
+        uploaded = self.client.files.upload(
+            file=str(jsonl_path),
+            config=types.UploadFileConfig(display_name=display_name, mime_type="jsonl"),
+        )
+        job = self.client.batches.create(
+            model=self.model,
+            src=uploaded.name,
+            config=types.CreateBatchJobConfig(display_name=display_name),
+        )
+        job_name = job.name
+        assert job_name is not None
+
+        while True:
+            job = self.client.batches.get(name=job_name)
+            state_str = str(getattr(job.state, "name", job.state))
+            if on_poll is not None:
+                on_poll(job_name, state_str)
+            if state_str in _BATCH_TERMINAL_STATES:
+                break
+            time.sleep(poll_interval_sec)
+
+        if state_str not in ("JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED"):
+            raise RuntimeError(f"Gemini batch job {job_name} ended with state {state_str}: {job.error}")
+
+        dest = job.dest
+        if dest is None or not dest.file_name:
+            raise RuntimeError(f"Gemini batch job {job_name} succeeded but returned no output file.")
+
+        raw = self.client.files.download(file=dest.file_name)
+        results, usage = parse_batch_output_jsonl(raw)
+        self.total_usage.add(usage)
+        return results, usage
 
 
 def _obj_ref_360(o: DetectedObject) -> Optional[tuple[float, float]]:
@@ -357,12 +548,7 @@ def merge_360_objects(
     vlm_objs: list[VlmObject360],
     seg_window: Optional[tuple[float, float]] = None,
 ) -> list[DetectedObject]:
-    """Combine YOLO spherical detections with VLM-enriched/additional 360-degree objects.
-
-    When `seg_window=(start, end)` is provided (video segments), outputs time-grouped
-    `positions` on each object. When `seg_window is None` (photos), outputs direct
-    `yaw/pitch/w/h` fields.
-    """
+    """Combine YOLO spherical detections with VLM-enriched/additional 360-degree objects."""
     from video_analyzer.projection import angular_distance_deg
 
     merged: list[DetectedObject] = []

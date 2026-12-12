@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tempfile
 from typing import Optional
 
 import typer
@@ -11,7 +12,7 @@ from rich.console import Console
 from rich.table import Table
 
 from video_analyzer.media import discover_media
-from video_analyzer.pipeline import MediaAnalyzerPipeline, PipelineConfig
+from video_analyzer.pipeline import MediaAnalyzerPipeline, PipelineConfig, PreparedBatchItem
 
 app = typer.Typer(
     name="analyze-media",
@@ -48,7 +49,13 @@ def run(
     limit: Optional[int] = typer.Option(None, "--limit", "-n", min=1, help="Process at most N media items (after --skip)."),
     overwrite: bool = typer.Option(False, "--overwrite", help="Re-analyze even if output JSON exists."),
     model: str = typer.Option("gemini-4-hydrogen", "--model", help="Gemini model ID."),
-    thinking_level: str = typer.Option("LOW", "--thinking-level", help="Gemini thinking level (LOW/MEDIUM/HIGH)."),
+    thinking_level: str = typer.Option(
+        "LOW", "--thinking-level", help="Gemini thinking level (LOW/MEDIUM/HIGH for Hydrogen; MINIMAL supported on Flash)."
+    ),
+    batch: bool = typer.Option(
+        False, "--batch", help="Use Gemini Batch API (50% cost discount; prepares all clips then submits one batch job)."
+    ),
+    batch_poll_sec: float = typer.Option(15.0, "--batch-poll-sec", help="Polling interval (seconds) for --batch jobs."),
     sample_fps: float = typer.Option(1.0, "--sample-fps", help="Frame sampling rate (fps) for YOLO/metrics."),
     segment_sec: float = typer.Option(2.0, "--segment-sec", help="Base segment window duration in seconds."),
     max_segment_sec: float = typer.Option(24.0, "--max-segment-sec", help="Max duration of a merged steady segment."),
@@ -104,6 +111,68 @@ def run(
         save_debug_sheets=save_debug_sheets,
     )
     pipeline = MediaAnalyzerPipeline(cfg)
+
+    if batch and not skip_vlm:
+        assert pipeline.gemini is not None
+        to_process = []
+        for idx, item in enumerate(items, start=1):
+            out_file = output_path_for(item.source_path, output_dir)
+            if out_file.exists() and not overwrite:
+                console.print(f"[{idx}/{len(items)}] [dim]Skipping {item.source_path.name} ({out_file.name} exists)[/dim]")
+                continue
+            to_process.append((item, out_file))
+
+        if not to_process:
+            console.print("[dim]All selected files already have analysis JSONs.[/dim]")
+            return
+
+        prepared_items: list[PreparedBatchItem] = []
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False, encoding="utf-8") as tmp:
+            jsonl_path = Path(tmp.name)
+            for idx, (item, out_file) in enumerate(to_process, start=1):
+                console.print(
+                    f"[{idx}/{len(to_process)}] Preparing local signals for [bold]{item.source_path.name}[/bold] ({item.media_type})..."
+                )
+                prepared_items.append(pipeline.prepare_batch_item(item, out_file, tmp))
+
+        try:
+            total_reqs = sum(len(p.request_keys) for p in prepared_items)
+            console.print(
+                f"\nSubmitting Gemini Batch API job ({total_reqs} request(s) for {len(prepared_items)} file(s), 50% off)..."
+            )
+            last_state = ""
+
+            def _on_poll(job_name: str, state: str) -> None:
+                nonlocal last_state
+                if state != last_state:
+                    console.print(f"  Batch job [cyan]{job_name}[/cyan] -> [bold]{state}[/bold]")
+                    last_state = state
+
+            raw_responses, usage = pipeline.gemini.run_batch_jsonl(
+                jsonl_path=jsonl_path,
+                display_name=f"video-analyzer-{len(prepared_items)}-files",
+                poll_interval_sec=batch_poll_sec,
+                on_poll=_on_poll,
+            )
+        finally:
+            jsonl_path.unlink(missing_ok=True)
+
+        for p in prepared_items:
+            result = pipeline.finalize_batch_item(p, raw_responses)
+            p.out_file.parent.mkdir(parents=True, exist_ok=True)
+            p.out_file.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+            seg_part = f" ({len(result.segments)} segs)" if result.segments is not None else ""
+            console.print(f"  -> Wrote [green]{p.out_file}[/green]{seg_part}")
+
+        tot_cost = usage.estimate_cost_usd(model, batch=True)
+        cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
+        console.print(
+            f"\n[bold]Batch API usage ({len(prepared_items)} file(s), {model}, 50% batch discount):[/bold] "
+            f"{usage.input_tokens:,} input, {usage.output_tokens:,} output, "
+            f"{usage.thought_tokens:,} thought tokens ({usage.calls} requests) | "
+            f"[bold green]Est. cost: {cost_str}[/bold green]"
+        )
+        return
 
     analyzed_count = 0
     for idx, item in enumerate(items, start=1):

@@ -28,6 +28,8 @@ poetry run analyze-media data/hawaii_videos
 ```
 
 Useful flags:
+- `--batch` — use the Gemini Batch API (**50% off** input & output tokens; prepares all local signals then submits one batch job)
+- `--thinking-level LOW` — Gemini thinking level (`LOW` default for Hydrogen; `MINIMAL` supported on Flash models)
 - `--output-dir output` — write JSON files to a separate directory instead of alongside input files
 - `--skip 10 --limit 10` — run in smaller batches (skip first N items, process at most M)
 - `--segment-sec 2.0` — base segment window in seconds (default: `2.0`)

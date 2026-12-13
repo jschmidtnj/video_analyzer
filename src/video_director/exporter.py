@@ -1,4 +1,4 @@
-"""insta360-rs stitching, FFmpeg reframing/stitching, and Google Vids bundle export."""
+"""insta360-rs stitching, FFmpeg reframing/stitching, and editor export bundle generation."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import json
 import math
 import shutil
 import subprocess
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,12 +44,12 @@ __all__ = [
     "build_ffmpeg_concat_command",
     "build_ffmpeg_v360_filter",
     "build_ffmpeg_xfade_command",
-    "export_google_vids_bundle",
+    "export_editor_bundle",
     "has_animated_keyframes",
     "interpolate_camera_pose",
     "load_export_hints",
     "project_equirect_fast",
-    "render_google_vids_storyboard",
+    "render_editor_storyboard",
     "render_previews",
     "render_proxy_rough_cut",
     "synthesize_tracking_keyframes",
@@ -92,9 +94,9 @@ class Insta360RsStitcher:
     """Wrapper around `insta360-rs export-video` with interval trimming & caching."""
 
     binary: str = "insta360-rs"
-    stabilization: str = "flow-state"
+    stabilization: str = "direction-lock"
     rolling_shutter: str = "auto"
-    stitching_optimization: str = "dynamic"
+    stitching_optimization: str = "optical-flow"
     backend: str = "auto"
     audio: str = "copy"
     width: Optional[int] = None
@@ -153,7 +155,10 @@ class Insta360RsStitcher:
         """Return (stitched_path, cmd, fell_back_to_unstabilized)."""
         cache_dir.mkdir(parents=True, exist_ok=True)
         suffix = f"_{start:.2f}_{duration:.2f}" if (start is not None and duration is not None) else ""
-        cached = cache_dir / f"{source_insv.stem}{suffix}_equirect.mp4"
+        mode_tag = f"_{self.stabilization}_{self.stitching_optimization}"
+        if self.width is not None:
+            mode_tag += f"_w{self.width}"
+        cached = cache_dir / f"{source_insv.stem}{suffix}{mode_tag}_equirect.mp4"
         fallback_marker = Path(f"{cached}.unstabilized")
         if cached.exists():
             return cached, None, fallback_marker.exists()
@@ -209,12 +214,17 @@ def build_ffmpeg_v360_filter(
     height: int,
     roll_deg: float = 0.0,
 ) -> str:
-    """Build an FFmpeg `v360` filter string to reframe equirectangular 360 into a flat view."""
+    """Build an FFmpeg `v360` filter string to reframe equirectangular 360 into a flat view.
+
+    Explicitly computes `v_fov` from `h_fov` and output aspect ratio so FFmpeg does not
+    default `v_fov` to 90 degrees (which horizontally squishes 16:9 frames).
+    """
+    v_fov = math.degrees(2.0 * math.atan(math.tan(math.radians(kf.fov) / 2.0) * (height / width)))
     roll_part = f":roll={roll_deg:.2f}" if abs(roll_deg) > 1e-3 else ""
     return (
         f"v360=input=e:output=flat:interp=cubic"
         f":w={width}:h={height}"
-        f":h_fov={kf.fov:.2f}:yaw={kf.yaw:.2f}:pitch={kf.pitch:.2f}{roll_part}"
+        f":h_fov={kf.fov:.2f}:v_fov={v_fov:.2f}:yaw={kf.yaw:.2f}:pitch={kf.pitch:.2f}{roll_part}"
     )
 
 
@@ -229,8 +239,9 @@ def build_ffmpeg_clip_command(
     video_codec: str = "libx264",
     rotate_180: bool = False,
     roll_deg: float = 0.0,
+    deshake: bool = False,
 ) -> list[str]:
-    """Build an FFmpeg command to export a Google Vids-ready H.264/AAC MP4 clip."""
+    """Build an FFmpeg command to export an editor-ready H.264/AAC MP4 clip."""
     width, height = resolution
     kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
     enc = _encode_args(video_codec)
@@ -239,6 +250,8 @@ def build_ffmpeg_clip_command(
         vf = build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg)
         if rotate_180:
             vf = f"hflip,vflip,{vf}"
+        if deshake:
+            vf = f"{vf},deshake=rx=16:ry=16:edge=mirror"
         cmd = [ffmpeg_bin, "-y"]
         if not pre_trimmed:
             cmd.extend(["-ss", f"{scene.start:.3f}", "-to", f"{scene.end:.3f}"])
@@ -399,6 +412,7 @@ def _export_animated_360_clip(
     pre_trimmed: bool = True,
     rotate_180: bool = False,
     roll_deg: float = 0.0,
+    deshake: bool = False,
 ) -> list[str]:
     """Render smooth animated yaw/pitch/fov keyframe pans from an equirectangular MP4."""
     width, height = resolution
@@ -414,6 +428,10 @@ def _export_animated_360_clip(
         cmd.extend([
             "-i", str(equirect_path),
             "-map", "0:v:0", "-map", "1:a:0?",
+        ])
+        if deshake:
+            cmd.extend(["-vf", "deshake=rx=16:ry=16:edge=mirror"])
+        cmd.extend([
             *_encode_args(codec),
             "-c:a", "aac", "-b:a", "192k",
             "-shortest", "-movflags", "+faststart",
@@ -545,11 +563,11 @@ def build_ffmpeg_concat_command(
     ]
 
 
-def render_google_vids_storyboard(plan: EditPlan, exported_files: list[str]) -> str:
-    """Generate a copy-paste Markdown storyboard for assembling the project in Google Vids."""
+def render_editor_storyboard(plan: EditPlan, exported_files: list[str]) -> str:
+    """Generate a copy-paste Markdown storyboard for assembling the project in a video editor."""
     res_str = f"{plan.aspect_ratio} ({plan.resolution[0]}x{plan.resolution[1]})" if plan.resolution else plan.aspect_ratio
     lines = [
-        f"# Google Vids Storyboard: {plan.project_name}",
+        f"# Editor Storyboard: {plan.project_name}",
         "",
         f"- **Aspect Ratio:** {res_str}",
         f"- **Total Duration:** {plan.total_duration:.1f}s ({len(plan.scenes)} scenes)",
@@ -562,8 +580,8 @@ def render_google_vids_storyboard(plan: EditPlan, exported_files: list[str]) -> 
     lines.extend([
         "",
         "## Import Checklist",
-        "1. Upload this folder to Google Drive (or import clips directly into Google Vids).",
-        "2. Drag the numbered `.mp4` clips onto the Google Vids timeline in order (`01_...` through the last clip).",
+        "1. Import this export folder into your video editor.",
+        "2. Drag the numbered `.mp4` clips onto the timeline in order (`01_...` through the last clip).",
         "3. Paste any scene titles, captions, or voiceover scripts from the table below.",
         "",
         "## Scenes",
@@ -597,7 +615,7 @@ class ExportResult:
     stitched_path: Optional[Path] = None
 
 
-def export_google_vids_bundle(
+def export_editor_bundle(
     plan: EditPlan,
     output_dir: Path,
     stitcher: Optional[Insta360RsStitcher] = None,
@@ -609,7 +627,7 @@ def export_google_vids_bundle(
     workers: int = 2,
     dry_run: bool = False,
 ) -> ExportResult:
-    """Export all planned scenes to numbered Google Vids-ready MP4s + manifest + storyboard."""
+    """Export all planned scenes to numbered editor-ready MP4s + manifest + storyboard."""
     output_dir.mkdir(parents=True, exist_ok=True)
     source_root = Path(plan.source_dir)
     stitch_cache = cache_dir or (output_dir / ".stitch_cache")
@@ -621,6 +639,57 @@ def export_google_vids_bundle(
     if not dry_run and resolved_ffmpeg is None:
         raise RuntimeError(f"`{ffmpeg_bin}` not found on PATH. Install it with `brew install ffmpeg`.")
     ffmpeg_exe = resolved_ffmpeg or ffmpeg_bin
+
+    total_scenes = len(plan.scenes)
+    log_lock = threading.Lock()
+    completed_count = 0
+    rendered_count = 0
+    t_export_start = time.monotonic()
+
+    def _fmt_dur(sec: float) -> str:
+        s = max(0, int(round(sec)))
+        m, s = divmod(s, 60)
+        h, m = divmod(m, 60)
+        if h:
+            return f"{h}h{m:02d}m{s:02d}s"
+        if m:
+            return f"{m}m{s:02d}s"
+        return f"{s}s"
+
+    def _log(msg: str) -> None:
+        if not dry_run:
+            with log_lock:
+                print(msg, flush=True)
+
+    def _log_done(idx: int, out_name: str, clip_elapsed: float, skipped: bool = False) -> None:
+        nonlocal completed_count, rendered_count
+        if dry_run:
+            return
+        with log_lock:
+            completed_count += 1
+            if not skipped:
+                rendered_count += 1
+            done_n = completed_count
+            rend_n = rendered_count
+            elapsed = time.monotonic() - t_export_start
+            remaining = total_scenes - done_n
+            if remaining <= 0:
+                eta_str = "ETA 0s"
+            elif rend_n > 0:
+                eta_str = f"ETA ~{_fmt_dur((elapsed / rend_n) * remaining)}"
+            else:
+                eta_str = "ETA ?"
+            action = f"Skipped existing {out_name}" if skipped else f"Done {out_name} ({clip_elapsed:.1f}s)"
+            print(
+                f"[export {idx:02d}/{total_scenes}] {action} [{done_n}/{total_scenes} | elapsed {_fmt_dur(elapsed)} | {eta_str}]",
+                flush=True,
+            )
+
+    width_label = str(stitcher.width) if stitcher.width else "native"
+    _log(
+        f"[export] Starting {total_scenes} clip(s) "
+        f"(workers={workers}, stab={stitcher.stabilization}, seam={stitcher.stitching_optimization}, width={width_label})"
+    )
 
     def _scene_meta(idx: int, scene: PlannedScene, out_name: str, skipped: bool = False) -> dict:
         meta = {
@@ -652,13 +721,18 @@ def export_google_vids_bundle(
         scene_cmds: list[list[str]] = []
 
         if skip_existing and not dry_run and out_path.exists() and out_path.stat().st_size > 0:
+            _log_done(idx, out_name, 0.0, skipped=True)
             return out_path, out_name, _scene_meta(idx, scene, out_name, skipped=True), scene_cmds
+
+        t0 = time.monotonic()
+        _log(f"[export {idx:02d}/{total_scenes}] Starting {out_name} ({scene.source_file} {scene.start:.1f}-{scene.end:.1f}s)")
 
         hints = load_export_hints(scene, source_root)
         ffmpeg_input = src
         pre_trimmed = False
         rotate_180 = hints.rotate_180
         roll_deg = hints.roll_deg
+        needs_deshake = hints.stabilization == "off"
         effective_scene = scene
 
         if scene.media_type == "photo_360" and has_animated_keyframes(scene) and not dry_run:
@@ -673,6 +747,7 @@ def export_google_vids_bundle(
                     video_codec=video_codec,
                 )
             )
+            _log_done(idx, out_name, time.monotonic() - t0)
             return out_path, out_name, _scene_meta(idx, scene, out_name), scene_cmds
 
         if scene.media_type == "photo_flat" and scene.ken_burns and not dry_run:
@@ -687,6 +762,7 @@ def export_google_vids_bundle(
                     video_codec=video_codec,
                 )
             )
+            _log_done(idx, out_name, time.monotonic() - t0)
             return out_path, out_name, _scene_meta(idx, scene, out_name), scene_cmds
 
         if scene.media_type == "video_360" and src.suffix.lower() == ".insv":
@@ -712,6 +788,7 @@ def export_google_vids_bundle(
             ffmpeg_input = stitched_path
             pre_trimmed = True
             rotate_180 = rotate_180 or used_fallback
+            needs_deshake = needs_deshake or used_fallback or (scene_stitcher.stabilization == "off")
         elif scene.media_type == "photo_360" and not dry_run:
             kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
             frame = load_photo_bgr(src)
@@ -740,6 +817,7 @@ def export_google_vids_bundle(
                     pre_trimmed=pre_trimmed,
                     rotate_180=rotate_180,
                     roll_deg=roll_deg,
+                    deshake=needs_deshake,
                 )
             )
         else:
@@ -755,6 +833,7 @@ def export_google_vids_bundle(
                     video_codec=codec,
                     rotate_180=rotate_180,
                     roll_deg=roll_deg,
+                    deshake=needs_deshake,
                 )
 
             if dry_run:
@@ -762,6 +841,7 @@ def export_google_vids_bundle(
             else:
                 scene_cmds.append(_run_ffmpeg_with_fallback(_build_clip, video_codec))
 
+        _log_done(idx, out_name, time.monotonic() - t0)
         return out_path, out_name, _scene_meta(idx, scene, out_name), scene_cmds
 
     indexed = list(enumerate(plan.scenes, start=1))
@@ -785,6 +865,8 @@ def export_google_vids_bundle(
         uses_xfade = len(clip_paths) > 1 and any(
             sc.transition in ("crossfade", "fade_black") for sc in plan.scenes[1:]
         )
+        t_stitch = time.monotonic()
+        _log(f"[stitch] Stitching {len(clip_paths)} clips ({'xfade' if uses_xfade else 'concat'}) -> {stitched_path.name}")
         if uses_xfade:
             def _build_xfade(codec: str) -> list[str]:
                 return build_ffmpeg_xfade_command(
@@ -807,6 +889,7 @@ def export_google_vids_bundle(
             commands.append(concat_cmd)
             if not dry_run:
                 subprocess.run(concat_cmd, check=True)
+        _log(f"[stitch] Done {stitched_path.name} ({time.monotonic() - t_stitch:.1f}s)")
 
     manifest_path = output_dir / "manifest.json"
     manifest_payload = {
@@ -821,8 +904,8 @@ def export_google_vids_bundle(
     }
     manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
 
-    storyboard_path = output_dir / "google_vids_storyboard.md"
-    storyboard_path.write_text(render_google_vids_storyboard(plan, exported_names), encoding="utf-8")
+    storyboard_path = output_dir / "storyboard.md"
+    storyboard_path.write_text(render_editor_storyboard(plan, exported_names), encoding="utf-8")
 
     return ExportResult(
         output_dir=output_dir,

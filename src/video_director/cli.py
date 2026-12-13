@@ -25,7 +25,7 @@ DEFAULT_THINKING_LEVEL = "medium"
 
 app = typer.Typer(
     name="video-director",
-    help="Plan edits with the Antigravity Director Agent, preview .lrv frames, and export clips for Google Vids.",
+    help="Plan edits with the Antigravity Director Agent, preview .lrv frames, and export clips & editor export data.",
     add_completion=False,
 )
 console = Console()
@@ -263,23 +263,18 @@ def cmd_preview_edit(
 @app.command("export-clips")
 def cmd_export_clips(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
-    output_dir: Path = typer.Option(Path("exports/google_vids"), "--output-dir", "-o", help="Export bundle directory."),
+    output_dir: Path = typer.Option(Path("exports"), "--output-dir", "-o", help="Editor export bundle directory."),
     insta360_bin: str = typer.Option("insta360-rs", "--insta360-bin", help="Path to insta360-rs binary."),
     ffmpeg_bin: str = typer.Option("ffmpeg", "--ffmpeg-bin", help="Path to ffmpeg binary."),
-    stabilization: str = typer.Option(
-        "flow-state",
-        "--stabilization",
-        help="insta360-rs stabilization mode (flow-state, direction-lock, off). Auto-falls back to off if camera IMU is unsupported.",
-    ),
     backend: str = typer.Option(
         "auto",
         "--backend",
         help="insta360-rs stitch backend (auto, gpu, cpu).",
     ),
     stitching_optimization: str = typer.Option(
-        "off",
+        "optical-flow",
         "--stitching-optimization",
-        help="insta360-rs seam optimization (off = fastest calibrated stitch, dynamic, optical-flow, ai).",
+        help="insta360-rs seam optimization (optical-flow = highest quality, dynamic, ai, off).",
     ),
     video_codec: str = typer.Option(
         "h264_videotoolbox",
@@ -287,10 +282,10 @@ def cmd_export_clips(
         help="FFmpeg H.264 encoder (h264_videotoolbox or libx264; auto-falls back to libx264 if unavailable).",
     ),
     stitch_width: int = typer.Option(
-        5760,
+        0,
         "--stitch-width",
         min=0,
-        help="Equirectangular width for insta360-rs (default 5760 = ~2x faster & oversampled for 1080p; 0 = native 8K).",
+        help="Equirectangular width for insta360-rs (0 = native full resolution for highest quality; e.g. 5760 for faster exports).",
     ),
     cache_dir: Optional[Path] = typer.Option(None, "--cache-dir", help="Cache directory for stitched equirectangulars."),
     stitch: bool = typer.Option(False, "--stitch", help="Also concatenate all exported clips into one stitched MP4."),
@@ -309,16 +304,15 @@ def cmd_export_clips(
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print commands & generate manifest/storyboard without rendering."),
 ) -> None:
-    """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the Google Vids bundle."""
-    from video_director.exporter import Insta360RsStitcher, export_google_vids_bundle
+    """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the editor export data bundle."""
+    from video_director.exporter import Insta360RsStitcher, export_editor_bundle
 
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
-    result = export_google_vids_bundle(
+    result = export_editor_bundle(
         plan=plan,
         output_dir=output_dir,
         stitcher=Insta360RsStitcher(
             binary=insta360_bin,
-            stabilization=stabilization,
             stitching_optimization=stitching_optimization,
             backend=backend,
             width=stitch_width if stitch_width > 0 else None,

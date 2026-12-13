@@ -1,4 +1,4 @@
-"""Pydantic V2 data models for the Director Agent's edit plan and Google Vids export."""
+"""Pydantic V2 data models for the Director Agent's edit plan and editor export data."""
 
 from __future__ import annotations
 
@@ -48,9 +48,9 @@ class PlannedScene(BaseModel):
         None,
         description="Optional smooth Ken Burns motion for flat photos (photo_flat).",
     )
-    title: Optional[str] = Field(None, description="Optional on-screen title for Google Vids.")
+    title: Optional[str] = Field(None, description="Optional on-screen title for the editor storyboard.")
     caption: Optional[str] = Field(None, description="Optional subtitle/caption text.")
-    narration: Optional[str] = Field(None, description="Optional voiceover script for this scene in Google Vids.")
+    narration: Optional[str] = Field(None, description="Optional voiceover script for this scene.")
     transition: Literal["cut", "crossfade", "fade_black"] = "cut"
     notes: Optional[str] = Field(None, description="Director rationale for why this shot was chosen.")
 
@@ -91,7 +91,7 @@ class EditPlan(BaseModel):
         description="Output [width, height] in pixels. Defaults to 1080p for the chosen aspect_ratio.",
     )
     fps: float = Field(30.0, gt=0.0, le=120.0)
-    music_mood: Optional[str] = Field(None, description="Suggested background music vibe for Google Vids.")
+    music_mood: Optional[str] = Field(None, description="Suggested background music vibe for the edit.")
     scenes: list[PlannedScene] = Field(..., min_length=1)
 
     @model_validator(mode="after")

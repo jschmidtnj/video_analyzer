@@ -103,7 +103,7 @@ def apply_headroom_bias(
         return pitch, fov
     pitch_boost = min(12.0, (obj_height_deg - 35.0) * 0.25)
     new_pitch = max(-90.0, min(90.0, pitch + pitch_boost))
-    new_fov = max(fov, min(115.0, obj_height_deg * 1.35))
+    new_fov = max(fov, min(104.0, obj_height_deg * 1.35))
     return round(new_pitch, 2), round(new_fov, 2)
 
 
@@ -178,7 +178,37 @@ def synthesize_tracking_keyframes(
         fov = round(sum(w[3] for w in window) / len(window), 2)
         smoothed.append(CameraKeyframe(t=round(t_i, 2), yaw=yaw, pitch=pitch, fov=fov))
 
-    return smoothed
+    if len(smoothed) <= 1:
+        return smoothed
+
+    # Deadzone: if total motion across the clip is small VLM box jitter, lock steady.
+    ref = smoothed[0]
+    max_dyaw = max(abs(((k.yaw - ref.yaw + 180.0) % 360.0) - 180.0) for k in smoothed[1:])
+    max_dpitch = max(abs(k.pitch - ref.pitch) for k in smoothed[1:])
+    if max_dyaw <= 8.0 and max_dpitch <= 6.0:
+        sin_y = sum(math.sin(math.radians(k.yaw)) for k in smoothed) / len(smoothed)
+        cos_y = sum(math.cos(math.radians(k.yaw)) for k in smoothed) / len(smoothed)
+        mean_yaw = round(math.degrees(math.atan2(sin_y, cos_y)), 2)
+        mean_pitch = round(sum(k.pitch for k in smoothed) / len(smoothed), 2)
+        mean_fov = round(sum(k.fov for k in smoothed) / len(smoothed), 2)
+        return [CameraKeyframe(t=0.0, yaw=mean_yaw, pitch=mean_pitch, fov=mean_fov)]
+
+    # Rate-limit angular velocity so tracking glides smoothly instead of chasing box jumps.
+    max_yaw_rate = 18.0  # deg/sec
+    max_pitch_rate = 10.0  # deg/sec
+    glided: list[CameraKeyframe] = [smoothed[0]]
+    for k in smoothed[1:]:
+        prev = glided[-1]
+        dt = max(0.5, k.t - prev.t)
+        dyaw = ((k.yaw - prev.yaw + 180.0) % 360.0) - 180.0
+        clamped_dyaw = max(-max_yaw_rate * dt, min(max_yaw_rate * dt, dyaw))
+        new_yaw = round(((prev.yaw + clamped_dyaw + 180.0) % 360.0) - 180.0, 2)
+        dpitch = k.pitch - prev.pitch
+        clamped_dpitch = max(-max_pitch_rate * dt, min(max_pitch_rate * dt, dpitch))
+        new_pitch = round(max(-90.0, min(90.0, prev.pitch + clamped_dpitch)), 2)
+        glided.append(CameraKeyframe(t=k.t, yaw=new_yaw, pitch=new_pitch, fov=k.fov))
+
+    return glided
 
 
 def resolve_scene_keyframes(scene: PlannedScene, source_root: Path) -> PlannedScene:

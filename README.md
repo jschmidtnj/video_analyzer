@@ -81,9 +81,9 @@ Useful flags:
 }
 ```
 
-## Video Director & Google Vids Export (`video-director`)
+## Video Director & Editor Export (`video-director`)
 
-Downstream of `analyze-media`, the `video_director` package plans cuts using the official Google Antigravity Python SDK (`google-antigravity`), previews `.lrv` proxy framing, and exports stabilized 16:9 / 9:16 / 1:1 `.mp4` clips + a storyboard ready for Google Vids.
+Downstream of `analyze-media`, the `video_director` package plans cuts using Antigravity (`agy` CLI or `google-antigravity` Python SDK), previews `.lrv` proxy framing, and exports stabilized 16:9 / 9:16 / 1:1 `.mp4` clips + editor export data (`manifest.json`, `storyboard.md`) + an optional FFmpeg-stitched video.
 
 ### Export Prerequisites
 
@@ -118,4 +118,4 @@ poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<pr
 poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/
 ```
 
-The export folder contains numbered `.mp4` clips, `manifest.json`, and `google_vids_storyboard.md` ready to upload to Google Drive / Google Vids.
+The export folder contains numbered `.mp4` clips, `manifest.json`, and `storyboard.md` (editor export data) ready to import into any video editor.

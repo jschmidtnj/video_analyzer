@@ -15,7 +15,7 @@ from video_director.exporter import (
     apply_headroom_bias,
     build_ffmpeg_v360_filter,
     build_ffmpeg_xfade_command,
-    export_google_vids_bundle,
+    export_editor_bundle,
     has_animated_keyframes,
     interpolate_camera_pose,
     load_export_hints,
@@ -130,7 +130,7 @@ def test_director_prompt_includes_schema_and_brief(tmp_path: Path) -> None:
     assert "PlannedScene" in prompt
 
 
-def test_export_google_vids_dry_run_and_stitch_cache(tmp_path: Path) -> None:
+def test_export_editor_bundle_dry_run_and_stitch_cache(tmp_path: Path) -> None:
     src_dir = tmp_path / "media"
     src_dir.mkdir()
     out_dir = tmp_path / "exports"
@@ -162,7 +162,7 @@ def test_export_google_vids_dry_run_and_stitch_cache(tmp_path: Path) -> None:
         ],
     )
 
-    result = export_google_vids_bundle(
+    result = export_editor_bundle(
         plan=plan,
         output_dir=out_dir,
         stitcher=Insta360RsStitcher(binary="insta360-rs"),
@@ -375,7 +375,7 @@ def test_export_hints_from_analysis_json(tmp_path: Path) -> None:
     assert hints.roll_deg == -5.0
 
     plan = EditPlan(project_name="hints_test", source_dir=str(tmp_path), scenes=[scene])
-    res = export_google_vids_bundle(plan, tmp_path / "out", dry_run=True)
+    res = export_editor_bundle(plan, tmp_path / "out", dry_run=True)
     # Stitch command uses stabilization=off from export_hints
     assert "--stabilization" in res.commands[0]
     assert res.commands[0][res.commands[0].index("--stabilization") + 1] == "off"
@@ -541,3 +541,79 @@ def test_format_agy_stream_event_tool_details() -> None:
         },
     })
     assert _format_agy_stream_event(think_done) == "[agy #1] model [DONE] (2.5s) — 63 think, 106 out tok"
+
+    from video_director.director import _parse_agy_stream_event
+
+    delta_line = json.dumps({
+        "event": "step_update",
+        "step_update": {"step_index": 3, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Hello "},
+    })
+    assert _parse_agy_stream_event(delta_line) == ("Hello ", True)
+
+
+def test_v360_explicit_vfov_and_high_quality_defaults(tmp_path: Path) -> None:
+    from video_director.exporter import Insta360RsStitcher, build_ffmpeg_v360_filter
+
+    # 16:9 with h_fov=104 must compute v_fov ~71.50 (NOT default to 90!)
+    vf = build_ffmpeg_v360_filter(CameraKeyframe(t=0.0, yaw=10.0, pitch=-5.0, fov=104.0), 1920, 1080)
+    assert "h_fov=104.00:v_fov=71.51:" in vf
+
+    # Highest-quality export defaults
+    st = Insta360RsStitcher()
+    assert st.stabilization == "direction-lock"
+    assert st.stitching_optimization == "optical-flow"
+    assert st.width is None
+
+    # Export hints stabilization=off automatically enables FFmpeg deshake
+    analysis = {
+        "file": "VID_SHAKE.insv",
+        "type": "video_360",
+        "resolution": [1664, 832],
+        "duration": 20.0,
+        "summary": "Bumpy ride.",
+        "export_hints": {"stabilization": "off", "rotate_180": True},
+        "segments": [],
+    }
+    (tmp_path / "VID_SHAKE_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    scene = PlannedScene(id="bumpy", source_file="VID_SHAKE.insv", start=2.0, end=8.0)
+    plan = EditPlan(project_name="deshake_test", source_dir=str(tmp_path), scenes=[scene])
+    res = export_editor_bundle(plan, tmp_path / "out", dry_run=True)
+    vf_idx = res.commands[1].index("-vf")
+    assert "deshake=rx=16:ry=16:edge=mirror" in res.commands[1][vf_idx + 1]
+
+
+def test_tracking_deadzone_and_rate_limit(tmp_path: Path) -> None:
+    # Tiny jitter (<=12 deg yaw, <=8 deg pitch) should collapse to a single rock-steady keyframe
+    analysis = {
+        "file": "VID_JITTER.insv",
+        "type": "video_360",
+        "resolution": [1664, 832],
+        "duration": 10.0,
+        "summary": "Standing person.",
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 10.0,
+                "description": "Standing.",
+                "motion": 0.1,
+                "sharpness": 0.9,
+                "objects": [
+                    {
+                        "label": "person",
+                        "prominence": "primary",
+                        "facing_camera": True,
+                        "positions": [
+                            {"start": 0.0, "end": 2.0, "yaw": 10.0, "pitch": 0.0, "w": 20.0, "h": 30.0},
+                            {"start": 2.0, "end": 4.0, "yaw": 14.0, "pitch": 2.0, "w": 20.0, "h": 30.0},
+                            {"start": 4.0, "end": 6.0, "yaw": 11.0, "pitch": -1.0, "w": 20.0, "h": 30.0},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    (tmp_path / "VID_JITTER_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    scene = PlannedScene(id="steady", source_file="VID_JITTER.insv", start=0.0, end=6.0, track_object="person")
+    kfs = synthesize_tracking_keyframes(scene, tmp_path)
+    assert len(kfs) == 1
+    assert 10.0 <= kfs[0].yaw <= 14.0

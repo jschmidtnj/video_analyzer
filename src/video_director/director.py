@@ -20,7 +20,7 @@ DirectorRunner = Literal["sdk", "cli"]
 
 DIRECTOR_SYSTEM_INSTRUCTIONS = """\
 You are an expert Video Director and 360-degree Editor creating or refining an
-edit plan for a travel/documentary video exported to Google Vids or stitched
+edit plan for a travel/documentary video exported as editor export data or stitched
 with FFmpeg.
 
 Workflow (use your fast native tools — do NOT read the full catalog.json file):
@@ -29,16 +29,23 @@ Workflow (use your fast native tools — do NOT read the full catalog.json file)
 2. Call `inspect_clips([...])` ONLY for your shortlisted clip filenames to get
    exact segment timestamps and spherical `yaw`/`pitch`/`w`/`h` coordinates.
 3. For 360-degree clips (`video_360`, `photo_360`), set `keyframes` using the
-   object `yaw` and `pitch` coordinates (`fov` around 80-100 degrees). Adding 2+
+   object `yaw` and `pitch` coordinates (`fov` around 80-100 degrees; avoid
+   `fov > 104°` to prevent wide-angle edge stretching on faces). Adding 2+
    keyframes produces smooth cosine ease-in-out pans and zooms (`fov` changes)
-   on both 360° videos and 360° photos. For `photo_flat`, set `ken_burns`
-   (`"zoom_in"`, `"zoom_out"`, `"pan_left"`, or `"pan_right"`) for gentle motion.
-   For close-up people (`h >= 45°`), lift `pitch` by +6° to +10° and widen `fov`
-   to 105-115° so heads are not cropped — or set `track_object: "person"` to
+   on both 360° videos and 360° photos. Avoid parking close subjects right on
+   the dual-lens stitch boundary (`yaw = ±90°`) when a cleaner angle near `0°`
+   or `±180°` is available. For `photo_flat`, set `ken_burns` (`"zoom_in"`,
+   `"zoom_out"`, `"pan_left"`, or `"pan_right"`) for gentle motion. For
+   close-up people (`h >= 45°`), lift `pitch` by +6° to +10° and widen `fov`
+   to 98-104° so heads are not cropped — or set `track_object: "person"` to
    auto-generate smooth, headroom-biased tracking keyframes.
 4. Call `save_edit_plan(plan_json)` to validate (Pydantic + on-disk file check)
    and write the plan. If it returns validation errors, fix them and call
    `save_edit_plan` again until it succeeds.
+5. Before each major batch of tool calls (e.g., shortlisting chapters, inspecting
+   clips, writing the plan, or reviewing contact sheets), emit a single concise
+   sentence explaining your current editorial decision so progress logs stay
+   informative.
 """
 
 
@@ -393,17 +400,17 @@ def _format_agy_tool_detail(tool_name: str, tool_info: dict, state: str) -> str:
     return detail
 
 
-def _format_agy_stream_event(line: str) -> Optional[str]:
-    """Format a single `agy --output-format stream-json` NDJSON line into concise live progress text."""
+def _parse_agy_stream_event(line: str, include_result_body: bool = True) -> tuple[Optional[str], bool]:
+    """Parse one `agy --output-format stream-json` NDJSON line into `(text, is_inline_delta)`."""
     stripped = line.strip()
     if not stripped:
-        return None
+        return None, False
     try:
         ev = json.loads(stripped)
     except json.JSONDecodeError:
-        return stripped
+        return stripped, False
     if not isinstance(ev, dict):
-        return stripped
+        return stripped, False
 
     ev_type = str(ev.get("event") or ev.get("type") or "")
 
@@ -413,14 +420,14 @@ def _format_agy_stream_event(line: str) -> Optional[str]:
         init_info = ev.get("init") if isinstance(ev.get("init"), dict) else {}
         model_name = init_info.get("model", "")
         model_str = f" model={model_name}" if model_name else ""
-        return f"[agy init] conversation={cid}{model_str}"
+        return f"[agy init] conversation={cid}{model_str}", False
 
     if ev_type == "step_update":
         su = ev.get("step_update")
         if isinstance(su, dict):
             delta = su.get("text_delta")
-            if isinstance(delta, str) and delta.strip():
-                return delta.rstrip("\n")
+            if isinstance(delta, str) and delta:
+                return delta, True
             step_type = str(su.get("step_type") or "")
             state = str(su.get("state") or "")
             idx = su.get("step_index", "?")
@@ -437,8 +444,8 @@ def _format_agy_stream_event(line: str) -> Optional[str]:
                         tok_parts.append(f"{think_tok} think")
                     if out_tok:
                         tok_parts.append(f"{out_tok} out")
-                    return f"[agy #{idx}] model [DONE]{dur_str} — {', '.join(tok_parts)} tok"
-                return None
+                    return f"[agy #{idx}] model [DONE]{dur_str} — {', '.join(tok_parts)} tok", False
+                return None, False
 
             if step_type and step_type not in ("user_input", "agent_response") and state in ("ACTIVE", "DONE", "ERROR"):
                 tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
@@ -448,8 +455,8 @@ def _format_agy_stream_event(line: str) -> Optional[str]:
                 else:
                     extra = tool_name or su.get("summary") or su.get("command") or su.get("path") or ""
                     extra_str = f" — {str(extra)[:140]}" if extra else ""
-                return f"[agy #{idx}] {step_type} [{state}]{dur_str}{extra_str}"
-        return None
+                return f"[agy #{idx}] {step_type} [{state}]{dur_str}{extra_str}", False
+        return None, False
 
     if ev_type == "result":
         res = ev.get("result")
@@ -468,14 +475,20 @@ def _format_agy_stream_event(line: str) -> Optional[str]:
                 )
             header = f"[agy result] status={status} turns={turns} duration={dur_str}{tok_str}"
             resp = res.get("response")
-            if isinstance(resp, str) and resp.strip():
-                return f"{header}\n{resp.strip()}"
-            return header
+            if include_result_body and isinstance(resp, str) and resp.strip():
+                return f"{header}\n{resp.strip()}", False
+            return header, False
 
     if ev_type in ("error",):
-        return f"[agy error] {ev.get('message') or ev.get('error') or stripped}"
+        return f"[agy error] {ev.get('message') or ev.get('error') or stripped}", False
 
-    return None
+    return None, False
+
+
+def _format_agy_stream_event(line: str) -> Optional[str]:
+    """Format a single `agy --output-format stream-json` NDJSON line into concise live progress text."""
+    text, _ = _parse_agy_stream_event(line)
+    return text
 
 
 def _run_agy_subprocess(cmd: list[str], stream_output: bool = True) -> None:
@@ -488,12 +501,25 @@ def _run_agy_subprocess(cmd: list[str], stream_output: bool = True) -> None:
         bufsize=1,
     )
     assert proc.stdout is not None
+    in_text_stream = False
+    saw_text_delta = False
     for line in proc.stdout:
         if stream_output:
-            formatted = _format_agy_stream_event(line)
-            if formatted:
-                sys.stdout.write(formatted + "\n")
+            text, is_delta = _parse_agy_stream_event(line, include_result_body=not saw_text_delta)
+            if text:
+                if is_delta:
+                    sys.stdout.write(text)
+                    in_text_stream = not text.endswith("\n")
+                    saw_text_delta = True
+                else:
+                    if in_text_stream:
+                        sys.stdout.write("\n")
+                        in_text_stream = False
+                    sys.stdout.write(text + "\n")
                 sys.stdout.flush()
+    if stream_output and in_text_stream:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
     rc = proc.wait()
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd)
@@ -532,7 +558,9 @@ def _run_agy_cli_session(
         f"{initial_prompt}\n\n"
         f"Note: Write `{output_plan_path}` directly as JSON. To inspect shortlisted clips, ONLY run "
         f"`poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...` (do not run other shell commands) "
-        f"and read `catalog_index.json` directly with your file-reading tool."
+        f"and read `catalog_index.json` directly with your file-reading tool. "
+        f"Before each major batch of tool calls (shortlisting, inspecting clips, drafting the plan, or QA), "
+        f"output a brief 1-sentence progress note summarizing what you're doing next."
     )
 
     def _invoke_and_validate(prompt_text: str, continue_session: bool) -> EditPlan:

@@ -1,6 +1,6 @@
 ---
 name: director
-description: Video Director workflow for selecting clips from *_analysis.json files, planning 360-degree yaw/pitch/fov reframing into edit_plan.json, previewing .lrv frames, and exporting Google Vids bundles via insta360-rs + FFmpeg.
+description: Video Director workflow for selecting clips from *_analysis.json files, planning 360-degree yaw/pitch/fov reframing into edit_plan.json, previewing .lrv frames, and generating editor export data + stitched videos via insta360-rs + FFmpeg.
 ---
 
 # Video Director Skill
@@ -26,8 +26,8 @@ Use this workflow when the user wants to plan, refine, preview, or export a vide
      ```
 3. **Draft `runs/<project>/edit_plan.json`** matching `video_director.schemas.EditPlan`:
    - Pick crisp, stable segments with varied pacing and visual storytelling.
-   - For `video_360` and `photo_360`, set `keyframes` from the subject's `yaw`/`pitch` coordinates (`fov`: `80–100°`). Adding 2+ keyframes produces smooth cosine ease-in-out camera pans and zooms (`fov` changes) on both 360° videos and 360° photos. For `photo_flat`, you can set `ken_burns` (`"zoom_in"`, `"zoom_out"`, `"pan_left"`, or `"pan_right"`). For close-up people (`h >= 45°`), lift `pitch` by `+6° to +10°` and widen `fov` to `105–115°` so heads aren't cropped — or set `track_object: "person"` to auto-generate smooth, headroom-biased tracking keyframes from `*_analysis.json`.
-   - Set `transition` (`cut`, `crossfade`, or `fade_black`) plus `title`, `caption`, and `narration` for Google Vids storyboarding.
+   - For `video_360` and `photo_360`, set `keyframes` from the subject's `yaw`/`pitch` coordinates (`fov`: `80–100°`; avoid `fov > 104°` to prevent edge stretching). Adding 2+ keyframes produces smooth cosine ease-in-out camera pans and zooms (`fov` changes) on both 360° videos and 360° photos. Avoid parking close subjects directly on the dual-lens stitch seam (`yaw = ±90°`) when a cleaner angle near `0°` or `±180°` works. For `photo_flat`, set `ken_burns` (`"zoom_in"`, `"zoom_out"`, `"pan_left"`, or `"pan_right"`). For close-up people (`h >= 45°`), lift `pitch` by `+6° to +10°` and widen `fov` to `98–104°` so heads aren't cropped — or set `track_object: "person"` to auto-generate smooth, headroom-biased tracking keyframes from `*_analysis.json`.
+   - Set `transition` (`cut`, `crossfade`, or `fade_black`) plus `title`, `caption`, and `narration` for the editor export storyboard.
 4. **Validate & visually QA via `.lrv` proxy contact sheets (and optional 480p rough-cut video)**:
    ```bash
    poetry run video-director validate-plan runs/<project>/edit_plan.json
@@ -42,4 +42,4 @@ Use this workflow when the user wants to plan, refine, preview, or export a vide
    ```bash
    poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
    ```
-   Produces numbered Google Vids-ready `.mp4` clips, `manifest.json`, `google_vids_storyboard.md`, and a stitched `<project>_stitched.mp4` (with exact probed-duration `xfade`/`acrossfade` + loudness normalization). Defaults to `--workers 3`, `--stitch-width 5760`, `--stitching-optimization off`, `--skip-existing` (for instant resumable re-runs), and automatic stabilization fallback if a clip cannot initialize gravity. Verify the final stitched MP4 with `ffprobe` (duration + video stream `nb_frames`) when done.
+   Produces numbered editor-ready `.mp4` clips, `manifest.json`, `storyboard.md` (editor export data), and a stitched `<project>_stitched.mp4` (with exact probed-duration `xfade`/`acrossfade` + loudness normalization). Defaults to highest quality (`direction-lock` stabilization, `optical-flow` seam optimization, native full-resolution stitching, `--workers 3`, `--skip-existing` for resumable re-runs, and automatic `deshake` fallback if a clip cannot initialize gravity). Verify the final stitched MP4 with `ffprobe` (duration + video stream `nb_frames`) when done.

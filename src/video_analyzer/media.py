@@ -317,16 +317,44 @@ def sample_video_frames(
         else:
             s0 = v_streams[0]
             s0.thread_type = "AUTO"
-            next_t = 0.0
-            for frame in container.decode(s0):
-                if frame.pts is None or s0.time_base is None:
-                    continue
-                t = float(frame.pts * s0.time_base)
-                if t + 1e-3 < next_t:
-                    continue
-                rgb = frame.to_ndarray(format="rgb24")
-                yield (round(t, 2), rgb)
-                next_t = t + interval
+            s0.codec_context.skip_frame = "NONREF"
+            duration_sec = (float(container.duration) / float(av.time_base)) if container.duration else 0.0
+
+            # Use direct keyframe seeking when sampling sparsely (interval >= 0.8s)
+            if interval >= 0.8 and duration_sec > interval:
+                target_t = 0.0
+                last_yielded = -1.0
+                while target_t < duration_sec:
+                    try:
+                        container.seek(int(target_t * av.time_base), backward=True, any_frame=False)
+                    except av.AVError:
+                        break
+                    found = False
+                    for frame in container.decode(s0):
+                        if frame.pts is None or s0.time_base is None:
+                            continue
+                        t = float(frame.pts * s0.time_base)
+                        if t + 1e-3 < target_t:
+                            continue
+                        if t <= last_yielded + 1e-3:
+                            continue
+                        yield (round(t, 2), frame.to_ndarray(format="rgb24"))
+                        last_yielded = t
+                        target_t = t + interval
+                        found = True
+                        break
+                    if not found:
+                        break
+            else:
+                next_t = 0.0
+                for frame in container.decode(s0):
+                    if frame.pts is None or s0.time_base is None:
+                        continue
+                    t = float(frame.pts * s0.time_base)
+                    if t + 1e-3 < next_t:
+                        continue
+                    yield (round(t, 2), frame.to_ndarray(format="rgb24"))
+                    next_t = t + interval
 
 
 def extract_audio_mono_16k(path: Path) -> Optional[np.ndarray]:

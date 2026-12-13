@@ -1,0 +1,351 @@
+"""Unit tests for the separated video_director package."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from video_director.catalog import build_catalog, build_catalog_index, inspect_catalog_clips
+from video_director.director import build_director_prompt, build_director_tools
+from video_director.exporter import (
+    Insta360RsStitcher,
+    apply_headroom_bias,
+    build_ffmpeg_v360_filter,
+    build_ffmpeg_xfade_command,
+    export_google_vids_bundle,
+    has_animated_keyframes,
+    interpolate_camera_pose,
+    synthesize_tracking_keyframes,
+)
+from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
+
+
+def test_edit_plan_defaults_and_validation() -> None:
+    plan = EditPlan(
+        project_name="trip_recap",
+        source_dir="/tmp/videos",
+        aspect_ratio="16:9",
+        scenes=[
+            PlannedScene(
+                id="opening_beach",
+                source_file="VID_001.insv",
+                start=2.0,
+                end=8.5,
+                keyframes=[
+                    CameraKeyframe(t=4.0, yaw=30.0, pitch=-5.0, fov=95.0),
+                    CameraKeyframe(t=0.0, yaw=10.0, pitch=0.0, fov=90.0),
+                ],
+                title="Coastline",
+            ),
+            PlannedScene(
+                id="sunset_photo",
+                source_file="IMG_001.insp",
+                media_type="photo_360",
+                start=0.0,
+                end=4.0,
+            ),
+        ],
+    )
+    assert plan.resolution == (1920, 1080)
+    assert plan.total_duration == 10.5
+    # Keyframes are automatically sorted by timestamp
+    assert [k.t for k in plan.scenes[0].keyframes] == [0.0, 4.0]
+
+    with pytest.raises(ValidationError):
+        PlannedScene(id="bad", source_file="VID_001.insv", start=10.0, end=5.0)
+
+
+def test_build_catalog_sorts_and_summarizes(tmp_path: Path) -> None:
+    sample_b = {
+        "file": "VID_B.insv",
+        "proxy_file": "LRV_B.lrv",
+        "type": "video_360",
+        "captured_at": "2026-12-05T10:00:00Z",
+        "resolution": [1664, 832],
+        "duration": 20.0,
+        "fps": 29.97,
+        "summary": "Beach walk.",
+        "tags": ["beach"],
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 10.0,
+                "description": "Walking along shore.",
+                "motion": 0.3,
+                "stability": 0.8,
+                "sharpness": 0.7,
+                "brightness": 0.6,
+                "objects": [
+                    {
+                        "label": "palm tree",
+                        "positions": [{"start": 0.0, "end": 5.0, "yaw": -80.0, "pitch": 15.0, "w": 20.0, "h": 40.0}],
+                    },
+                    {
+                        "label": "person",
+                        "facing_camera": True,
+                        "positions": [{"start": 0.0, "end": 10.0, "yaw": 12.5, "pitch": -4.0, "w": 35.0, "h": 60.0}],
+                    },
+                ],
+            }
+        ],
+    }
+    sample_a = {
+        "file": "VID_A.insv",
+        "type": "video_360",
+        "captured_at": "2026-12-04T08:00:00Z",
+        "resolution": [1664, 832],
+        "duration": 15.0,
+        "summary": "Airport arrival.",
+        "tags": ["airport"],
+    }
+    (tmp_path / "VID_B_analysis.json").write_text(json.dumps(sample_b), encoding="utf-8")
+    (tmp_path / "VID_A_analysis.json").write_text(json.dumps(sample_a), encoding="utf-8")
+
+    catalog = build_catalog(tmp_path)
+    assert catalog.clip_count == 2
+    assert catalog.total_duration_sec == 35.0
+    assert [e.file for e in catalog.entries] == ["VID_A.insv", "VID_B.insv"]
+    # Person facing camera is prioritized first
+    seg_objs = catalog.entries[1].segments[0].key_objects
+    assert seg_objs[0].label == "person"
+    assert seg_objs[0].yaw == 12.5
+
+
+def test_director_prompt_includes_schema_and_brief(tmp_path: Path) -> None:
+    prompt = build_director_prompt(
+        catalog_path=tmp_path / "catalog.json",
+        catalog_index_path=tmp_path / "catalog_index.json",
+        output_plan_path=tmp_path / "edit_plan.json",
+        creative_prompt="Upbeat 90s travel highlight reel",
+        target_duration_sec=90,
+        aspect_ratio="16:9",
+        project_name="trip_recap",
+    )
+    assert "Upbeat 90s travel highlight reel" in prompt
+    assert "catalog_index.json" in prompt
+    assert "PlannedScene" in prompt
+
+
+def test_export_google_vids_dry_run_and_stitch_cache(tmp_path: Path) -> None:
+    src_dir = tmp_path / "media"
+    src_dir.mkdir()
+    out_dir = tmp_path / "exports"
+
+    plan = EditPlan(
+        project_name="demo_recap",
+        prompt="Short trip recap",
+        source_dir=str(src_dir),
+        aspect_ratio="16:9",
+        music_mood="upbeat tropical acoustic",
+        scenes=[
+            PlannedScene(
+                id="car_intro",
+                source_file="VID_001.insv",
+                start=1.0,
+                end=6.0,
+                keyframes=[CameraKeyframe(t=0.0, yaw=15.0, pitch=-10.0, fov=95.0)],
+                title="Arrival",
+                narration="Arriving at dusk.",
+            ),
+            PlannedScene(
+                id="flat_clip",
+                source_file="CLIP_002.mp4",
+                media_type="video_flat",
+                start=0.0,
+                end=4.0,
+                transition="crossfade",
+            ),
+        ],
+    )
+
+    result = export_google_vids_bundle(
+        plan=plan,
+        output_dir=out_dir,
+        stitcher=Insta360RsStitcher(binary="insta360-rs"),
+        dry_run=True,
+    )
+
+    assert len(result.clip_paths) == 2
+    assert result.clip_paths[0].name == "01_car_intro.mp4"
+    assert result.clip_paths[1].name == "02_flat_clip.mp4"
+    assert result.manifest_path.exists()
+    assert result.storyboard_path.exists()
+
+    # Command 0: insta360-rs export-video (interval-trimmed), Command 1: ffmpeg v360 reframe, Command 2: ffmpeg flat trim
+    assert Path(result.commands[0][0]).name == "insta360-rs"
+    assert "export-video" in result.commands[0]
+    assert "--start" in result.commands[0]
+    assert "--duration" in result.commands[0]
+    assert Path(result.commands[1][0]).name == "ffmpeg"
+    assert build_ffmpeg_v360_filter(plan.scenes[0].keyframes[0], 1920, 1080) in result.commands[1]
+    assert Path(result.commands[2][0]).name == "ffmpeg"
+
+    storyboard = result.storyboard_path.read_text(encoding="utf-8")
+    assert "01_car_intro.mp4" in storyboard
+    assert "Arriving at dusk." in storyboard
+
+
+def test_catalog_index_and_inspect_clips(tmp_path: Path) -> None:
+    sample = {
+        "file": "VID_001.insv",
+        "type": "video_360",
+        "captured_at": "2026-12-05T10:00:00Z",
+        "resolution": [1664, 832],
+        "duration": 12.0,
+        "summary": "Coastal overlook.",
+        "tags": ["ocean"],
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 6.0,
+                "description": "Wide ocean view.",
+                "motion": 0.2,
+                "stability": 0.9,
+                "sharpness": 0.85,
+                "brightness": 0.7,
+                "objects": [],
+            }
+        ],
+    }
+    (tmp_path / "VID_001_analysis.json").write_text(json.dumps(sample), encoding="utf-8")
+    cat = build_catalog(tmp_path)
+    idx = build_catalog_index(cat)
+    assert idx.clip_count == 1
+    assert idx.entries[0].max_sharpness == 0.85
+    assert idx.entries[0].avg_stability == 0.9
+    matched = inspect_catalog_clips(cat, ["VID_001"])
+    assert len(matched) == 1
+    assert matched[0].file == "VID_001.insv"
+
+
+def test_keyframe_interpolation_and_xfade_command(tmp_path: Path) -> None:
+    # Shortest-arc yaw wrap across +/-180 boundary
+    kfs = [
+        CameraKeyframe(t=0.0, yaw=170.0, pitch=0.0, fov=90.0),
+        CameraKeyframe(t=4.0, yaw=-170.0, pitch=-10.0, fov=100.0),
+    ]
+    mid = interpolate_camera_pose(kfs, 2.0)
+    assert abs(abs(mid.yaw) - 180.0) < 1e-3
+    assert abs(mid.pitch - (-5.0)) < 1e-3
+    assert abs(mid.fov - 95.0) < 1e-3
+
+    scene = PlannedScene(id="pan_shot", source_file="VID_1.insv", start=0.0, end=4.0, keyframes=kfs)
+    assert has_animated_keyframes(scene)
+
+    cmd = build_ffmpeg_xfade_command(
+        clip_paths=[tmp_path / "01.mp4", tmp_path / "02.mp4"],
+        scenes=[
+            PlannedScene(id="s1", source_file="a.insv", start=0.0, end=4.0, transition="cut"),
+            PlannedScene(id="s2", source_file="b.insv", start=0.0, end=4.0, transition="crossfade"),
+        ],
+        output_path=tmp_path / "stitched.mp4",
+    )
+    assert "-filter_complex" in cmd
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "xfade=transition=fade" in fc
+    assert "acrossfade" in fc
+    assert "loudnorm" in fc
+
+
+def test_headroom_bias_and_auto_tracking_keyframes(tmp_path: Path) -> None:
+    p, f = apply_headroom_bias(pitch=-10.0, fov=95.0, obj_height_deg=70.0, label="person")
+    assert p > -10.0
+    assert f >= 95.0
+
+    # Non-person objects are untouched
+    p2, f2 = apply_headroom_bias(pitch=-10.0, fov=95.0, obj_height_deg=70.0, label="car")
+    assert (p2, f2) == (-10.0, 95.0)
+
+    analysis = {
+        "file": "VID_TRACK.insv",
+        "type": "video_360",
+        "resolution": [1664, 832],
+        "duration": 10.0,
+        "summary": "Walking.",
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 10.0,
+                "description": "Person walking.",
+                "motion": 0.2,
+                "stability": 0.9,
+                "sharpness": 0.8,
+                "brightness": 0.6,
+                "objects": [
+                    {
+                        "label": "person",
+                        "positions": [
+                            {"start": 1.0, "end": 2.0, "yaw": 10.0, "pitch": -12.0, "w": 40.0, "h": 65.0},
+                            {"start": 3.0, "end": 4.0, "yaw": 20.0, "pitch": -10.0, "w": 40.0, "h": 65.0},
+                            {"start": 5.0, "end": 6.0, "yaw": 30.0, "pitch": -8.0, "w": 40.0, "h": 65.0},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    (tmp_path / "VID_TRACK_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    scene = PlannedScene(
+        id="track_test",
+        source_file="VID_TRACK.insv",
+        start=1.0,
+        end=6.0,
+        track_object="person",
+    )
+    kfs = synthesize_tracking_keyframes(scene, tmp_path)
+    assert len(kfs) == 3
+    assert kfs[0].yaw < kfs[-1].yaw
+    assert kfs[0].pitch > -12.0  # headroom bias applied
+
+
+def test_native_director_tools(tmp_path: Path) -> None:
+    sample = {
+        "file": "VID_BEACH.insv",
+        "type": "video_360",
+        "resolution": [1664, 832],
+        "duration": 15.0,
+        "summary": "Golden hour sunset on the beach.",
+        "tags": ["beach", "sunset"],
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 10.0,
+                "description": "Waves rolling onto sand.",
+                "motion": 0.2,
+                "stability": 0.92,
+                "sharpness": 0.88,
+                "brightness": 0.7,
+                "objects": [],
+            }
+        ],
+    }
+    (tmp_path / "VID_BEACH_analysis.json").write_text(json.dumps(sample), encoding="utf-8")
+    (tmp_path / "VID_BEACH.insv").write_bytes(b"stub")
+    catalog = build_catalog(tmp_path)
+    plan_out = tmp_path / "edit_plan.json"
+    search_catalog, inspect_clips, save_edit_plan = build_director_tools(catalog, plan_out, check_files=True)
+
+    found = json.loads(search_catalog(query="sunset beach", min_sharpness=0.8))
+    assert len(found) == 1
+    assert found[0]["file"] == "VID_BEACH.insv"
+
+    inspected = json.loads(inspect_clips(["VID_BEACH.insv"]))
+    assert len(inspected) == 1
+    assert inspected[0]["segments"][0]["sharpness"] == 0.88
+
+    # Bad JSON returns validation error cleanly
+    err_msg = save_edit_plan('{"project_name": "x", "source_dir": ".", "scenes": []}')
+    assert "VALIDATION ERROR" in err_msg
+
+    # Valid plan writes to disk
+    valid_plan = EditPlan(
+        project_name="beach_cut",
+        source_dir=str(tmp_path),
+        scenes=[PlannedScene(id="s1", source_file="VID_BEACH.insv", start=0.0, end=5.0)],
+    )
+    ok_msg = save_edit_plan(valid_plan.model_dump_json())
+    assert ok_msg.startswith("OK:")
+    assert plan_out.exists()

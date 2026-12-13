@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
 from pathlib import Path
 import tempfile
 from typing import Optional
@@ -53,13 +55,29 @@ def _finish_batch_job(
         on_poll=_on_poll,
     )
 
+    failed_clips: list[str] = []
     for p in state.items:
-        result = MediaAnalyzerPipeline.finalize_batch_item(p, raw_responses)
+        try:
+            result = MediaAnalyzerPipeline.finalize_batch_item(p, raw_responses)
+        except Exception as exc:
+            failed_clips.append(p.clip_id)
+            console.print(f"  [yellow]Warning: failed to parse batch output for {p.clip_id}: {exc}[/yellow]")
+            continue
+
+        # If a video had requests but every chunk failed to parse, skip writing so it can be re-run cleanly
+        if not p.is_photo and p.request_keys and result.summary.startswith("VLM skipped"):
+            failed_clips.append(p.clip_id)
+            console.print(f"  [yellow]Warning: malformed/missing VLM response for {p.clip_id}; skipping write so it can be re-run.[/yellow]")
+            continue
+
         out_path = Path(p.out_file)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
         seg_part = f" ({len(result.segments)} segs)" if result.segments is not None else ""
         console.print(f"  -> Wrote [green]{out_path}[/green]{seg_part}")
+
+    if failed_clips:
+        console.print(f"\n[yellow]{len(failed_clips)} clip(s) skipped due to malformed batch responses: {', '.join(failed_clips)}[/yellow]")
 
     tot_cost = usage.estimate_cost_usd(state.model, batch=True)
     cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
@@ -103,6 +121,7 @@ def run(
         None, "--resume-batch", exists=True, help="Resume polling & finalizing an interrupted --batch job from its state JSON."
     ),
     batch_poll_sec: float = typer.Option(15.0, "--batch-poll-sec", help="Polling interval (seconds) for --batch jobs."),
+    workers: int = typer.Option(3, "--workers", "-w", min=1, help="Parallel worker threads for local prep in --batch mode."),
     sample_fps: float = typer.Option(1.0, "--sample-fps", help="Frame sampling rate (fps) for YOLO/metrics."),
     segment_sec: float = typer.Option(2.0, "--segment-sec", help="Base segment window duration in seconds."),
     max_segment_sec: float = typer.Option(24.0, "--max-segment-sec", help="Max duration of a merged steady segment."),
@@ -190,11 +209,32 @@ def run(
         prepared_items: list[PreparedBatchItem] = []
         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False, encoding="utf-8") as tmp:
             jsonl_path = Path(tmp.name)
-            for idx, (item, out_file) in enumerate(to_process, start=1):
+            if workers <= 1 or len(to_process) == 1:
+                for idx, (item, out_file) in enumerate(to_process, start=1):
+                    console.print(
+                        f"[{idx}/{len(to_process)}] Preparing local signals for [bold]{item.source_path.name}[/bold] ({item.media_type})..."
+                    )
+                    prepared_items.append(pipeline.prepare_batch_item(item, out_file, tmp))
+            else:
                 console.print(
-                    f"[{idx}/{len(to_process)}] Preparing local signals for [bold]{item.source_path.name}[/bold] ({item.media_type})..."
+                    f"Preparing local signals for {len(to_process)} file(s) using {workers} parallel workers..."
                 )
-                prepared_items.append(pipeline.prepare_batch_item(item, out_file, tmp))
+                done_count = 0
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    future_map = {
+                        pool.submit(pipeline.build_batch_item, item, out_file): item
+                        for item, out_file in to_process
+                    }
+                    for fut in as_completed(future_map):
+                        item = future_map[fut]
+                        prepared, entries = fut.result()
+                        for entry in entries:
+                            tmp.write(json.dumps(entry) + "\n")
+                        prepared_items.append(prepared)
+                        done_count += 1
+                        console.print(
+                            f"  [{done_count}/{len(to_process)}] Prepared [bold]{item.source_path.name}[/bold] ({len(entries)} req)"
+                        )
 
         try:
             total_reqs = sum(len(p.request_keys) for p in prepared_items)
@@ -207,7 +247,7 @@ def run(
                     console.print(f"  -> Wrote [green]{out_path}[/green] [dim](dark/obstructed — 0 API calls)[/dim]")
                 return
             console.print(
-                f"\nSubmitting Gemini Batch API job ({total_reqs} request(s) for {len(prepared_items)} file(s), 50% off)..."
+                f"\nSubmitting Gemini Batch API job ({total_reqs} request(s) for {len(prepared_items)} file(s))..."
             )
             job_name = pipeline.gemini.submit_batch_jsonl(
                 jsonl_path=jsonl_path,

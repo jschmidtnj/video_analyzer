@@ -29,6 +29,7 @@ poetry run analyze-media data/hawaii_videos
 
 Useful flags:
 - `--batch` — use the Gemini Batch API (**50% off** input & output tokens; saves a resumable checkpoint to `.batch_state/`)
+- `--workers 3` — parallel worker threads for local prep in `--batch` mode (default: `3`)
 - `--resume-batch .batch_state/<job>.json` — resume polling & writing outputs for an interrupted `--batch` job without re-submitting
 - `--thinking-level LOW` — Gemini thinking level (`LOW` default for Hydrogen; `MINIMAL` supported on Flash models)
 - `--media-resolution MEDIUM` — Gemini vision resolution (`LOW`, `MEDIUM` default, `HIGH`)
@@ -79,3 +80,42 @@ Useful flags:
   ]
 }
 ```
+
+## Video Director & Google Vids Export (`video-director`)
+
+Downstream of `analyze-media`, the `video_director` package plans cuts using the official Google Antigravity Python SDK (`google-antigravity`), previews `.lrv` proxy framing, and exports stabilized 16:9 / 9:16 / 1:1 `.mp4` clips + a storyboard ready for Google Vids.
+
+### Export Prerequisites
+
+Install `ffmpeg`, Rust, and `insta360-rs` with GPU acceleration (using the `x4-air-stabilization` branch for Insta360 X4 Air FlowState support until [OpenSpeleo/insta360-rs#48](https://github.com/OpenSpeleo/insta360-rs/pull/48) is merged):
+
+```bash
+brew install ffmpeg rust
+cargo install --git https://github.com/jschmidtnj/insta360-rs \
+  --branch x4-air-stabilization --features cli,gpu --force
+```
+
+### Workflow (Export Last)
+
+Keep each project's artifacts under `runs/<project>/` (gitignored):
+
+```bash
+# 1. Compile all *_analysis.json files into a compact chronological catalog
+poetry run video-director build-catalog <media_dir> -o runs/<project>/catalog.json
+
+# 2. Plan the edit with the Antigravity Director Agent
+poetry run video-director plan-edit <media_dir> \
+  --catalog runs/<project>/catalog.json \
+  --prompt "Create a 2-minute upbeat travel highlight reel" \
+  --name <project> \
+  -o runs/<project>/edit_plan.json
+
+# 3. Validate the plan and render fast .lrv proxy previews to check framing
+poetry run video-director validate-plan runs/<project>/edit_plan.json
+poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<project>/previews/
+
+# 4. Final GPU-accelerated export (insta360-rs FlowState + FFmpeg v360 + VideoToolbox)
+poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/
+```
+
+The export folder contains numbered `.mp4` clips, `manifest.json`, and `google_vids_storyboard.md` ready to upload to Google Drive / Google Vids.

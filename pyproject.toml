@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Objective 360-degree and flat video/photo analyzer outputting per-clip JSON for a Director Agent."
 authors = ["Joshua"]
 readme = "README.md"
-packages = [{ include = "video_analyzer", from = "src" }]
+packages = [
+    { include = "video_analyzer", from = "src" },
+    { include = "video_director", from = "src" },
+]
 
 [tool.poetry.dependencies]
 python = ">=3.12,<3.14"
@@ -20,9 +23,11 @@ python-dotenv = "^1.0.0"
 rich = "^13.9.0"
 typer = "^0.15.0"
 ultralytics = "^8.3.0"
+google-antigravity = "^0.1.24"
 
 [tool.poetry.scripts]
 analyze-media = "video_analyzer.cli:app"
+video-director = "video_director.cli:app"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.3.0"

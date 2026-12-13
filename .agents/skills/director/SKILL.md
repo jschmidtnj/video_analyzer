@@ -1,0 +1,48 @@
+---
+name: director
+description: Video Director workflow for selecting clips from *_analysis.json files, planning 360-degree yaw/pitch/fov reframing into edit_plan.json, previewing .lrv frames, and exporting Google Vids bundles via insta360-rs + FFmpeg.
+---
+
+# Video Director Skill
+
+Use this workflow when the user wants to plan, refine, preview, or export a video edit from analyzed media (`*_analysis.json`).
+
+## Pipeline Stages (Fast Shortlisting, Heavy Export Last)
+
+1. **Build the 2-tier catalog** (`catalog.json` + compact `catalog_index.json`):
+   ```bash
+   poetry run video-director build-catalog <media_dir> -o runs/<project>/catalog.json
+   ```
+   *(Or run the automated SDK planner with built-in schema validation + multimodal `contact_sheet.jpg` visual QA in one step:)*
+   ```bash
+   poetry run video-director plan-edit <media_dir> --catalog runs/<project>/catalog.json \
+     --prompt "<creative brief>" --duration 300 --name <project> -o runs/<project>/edit_plan.json
+   ```
+2. **Or shortlist & draft manually from `catalog_index.json` first (do NOT read the full `catalog.json` end-to-end)**:
+   - Read `runs/<project>/catalog_index.json` in a single read to pick 8–15 diverse, high-sharpness, high-stability candidate clips.
+   - Fetch full segment timestamps and spherical `yaw`/`pitch` coordinates ONLY for shortlisted clips:
+     ```bash
+     poetry run video-director inspect-clips runs/<project>/catalog.json <file1.insv> <file2.insv> ...
+     ```
+3. **Draft `runs/<project>/edit_plan.json`** matching `video_director.schemas.EditPlan`:
+   - Pick crisp, stable segments with varied pacing and visual storytelling.
+   - For `video_360` and `photo_360`, set `keyframes` from the subject's `yaw`/`pitch` coordinates (`fov`: `80–100°`). For close-up people (`h >= 45°`), lift `pitch` by `+6° to +10°` and widen `fov` to `105–115°` so heads aren't cropped — or set `track_object: "person"` to auto-generate smooth, headroom-biased tracking keyframes from `*_analysis.json`. Adding 2+ keyframes produces smooth cosine ease-in-out camera pans/zooms.
+   - Set `transition` (`cut`, `crossfade`, or `fade_black`) plus `title`, `caption`, and `narration` for Google Vids storyboarding.
+4. **Validate & visually QA via `.lrv` proxy contact sheets (and optional 480p rough-cut video)**:
+   ```bash
+   poetry run video-director validate-plan runs/<project>/edit_plan.json
+   poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<project>/previews/ --video
+   ```
+   Open the paginated contact sheets (`runs/<project>/previews/contact_sheet*.jpg`, 12 tiles per page; `[PAN]` tiles show Start → End) or watch `runs/<project>/previews/rough_cut.mp4`, and refine if needed:
+   ```bash
+   poetry run video-director refine-edit runs/<project>/edit_plan.json \
+     --catalog runs/<project>/catalog.json --feedback "<changes>"
+   ```
+   - No cropped faces or awkward horizons.
+   - Good visual variety across scenes.
+   - Adjust `yaw`, `pitch`, `fov`, or trim windows in `edit_plan.json` if anything looks off.
+5. **Final GPU-accelerated export (only after plan/previews look good)**:
+   ```bash
+   poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
+   ```
+   Produces numbered Google Vids-ready `.mp4` clips, `manifest.json`, `google_vids_storyboard.md`, and a stitched `<project>_stitched.mp4` (with `xfade`/`acrossfade` + loudness normalization). Defaults to `--stitch-width 5760` (~2× faster than 8K while oversampled for 1080p) and `--skip-existing` for instant resumable re-runs after tweaking a few scenes.

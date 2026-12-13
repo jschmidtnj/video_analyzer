@@ -10,5 +10,6 @@ debug_sheets/
 .batch_state/
 *.pt
 
-
-.DS_Store
+# Director runs
+runs/
+scratchpad/

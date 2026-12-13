@@ -558,13 +558,12 @@ class MediaAnalyzerPipeline:
 
     # --- Batch API mode ---
 
-    def prepare_batch_item(
+    def build_batch_item(
         self,
         item: MediaItem,
         out_file: Path,
-        jsonl_fp: IO[str],
-    ) -> PreparedBatchItem:
-        """Run local YOLO/Whisper/dewarping for one item and stream its Gemini request(s) to JSONL."""
+    ) -> tuple[PreparedBatchItem, list[dict]]:
+        """Run local YOLO/Whisper/dewarping for one item and return (PreparedBatchItem, jsonl_entries)."""
         assert self.gemini is not None, "Batch API mode requires Gemini to be enabled."
         is_photo = item.media_type in ("photo_360", "photo_flat")
         is_360 = item.media_type in ("photo_360", "video_360")
@@ -577,8 +576,7 @@ class MediaAnalyzerPipeline:
                 if is_360
                 else self.gemini.build_batch_entry_photo_flat(key, local.vlm_img, local.yolo_objs)
             )
-            jsonl_fp.write(json.dumps(entry) + "\n")
-            return PreparedBatchItem(
+            prepared = PreparedBatchItem(
                 clip_id=item.clip_id,
                 media_type=item.media_type,
                 source_path=str(item.source_path),
@@ -594,9 +592,11 @@ class MediaAnalyzerPipeline:
                 photo_brightness=local.brightness,
                 photo_yolo=local.yolo_objs,
             )
+            return prepared, [entry]
 
         meta, ordered_accs, seg_yolo, seg_audio, seg_metrics = self._run_local_video(item)
         request_keys: list[str] = []
+        entries: list[dict] = []
         batch_size = max(1, self.config.batch_segments)
 
         for chunk_idx, start in enumerate(range(0, len(ordered_accs), batch_size)):
@@ -610,10 +610,10 @@ class MediaAnalyzerPipeline:
                 if is_360
                 else self.gemini.build_batch_entry_video_flat(key, payloads, images)
             )
-            jsonl_fp.write(json.dumps(entry) + "\n")
+            entries.append(entry)
             request_keys.append(key)
 
-        return PreparedBatchItem(
+        prepared = PreparedBatchItem(
             clip_id=item.clip_id,
             media_type=item.media_type,
             source_path=str(item.source_path),
@@ -632,6 +632,19 @@ class MediaAnalyzerPipeline:
             seg_audio=seg_audio,
             seg_metrics=seg_metrics,
         )
+        return prepared, entries
+
+    def prepare_batch_item(
+        self,
+        item: MediaItem,
+        out_file: Path,
+        jsonl_fp: IO[str],
+    ) -> PreparedBatchItem:
+        """Run local YOLO/Whisper/dewarping for one item and stream its Gemini request(s) to JSONL."""
+        prepared, entries = self.build_batch_item(item, out_file)
+        for entry in entries:
+            jsonl_fp.write(json.dumps(entry) + "\n")
+        return prepared
 
     @staticmethod
     def finalize_batch_item(
@@ -683,11 +696,16 @@ class MediaAnalyzerPipeline:
             gps=prepared.gps,
         )
         vlm_cls = VlmVideoBatch360 if prepared.is_360 else VlmVideoBatchFlat
-        vlm_batches = [
-            vlm_cls.model_validate_json(raw_responses[k])
-            for k in prepared.request_keys
-            if raw_responses.get(k)
-        ]
+        vlm_batches = []
+        for k in prepared.request_keys:
+            text = raw_responses.get(k)
+            if not text:
+                continue
+            try:
+                vlm_batches.append(vlm_cls.model_validate_json(text))
+            except Exception:
+                # Caller checks for missing/failed chunks and can re-run just that clip
+                continue
 
         return _assemble_video_analysis(
             item=item,

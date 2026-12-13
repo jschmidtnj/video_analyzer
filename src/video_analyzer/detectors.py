@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import threading
 from typing import Optional
 
 import cv2
@@ -28,21 +29,25 @@ class YoloDetector:
         self.model_name = model_name
         self.conf = conf
         self._model = None
+        self._device: str = "cpu"
+        self._lock = threading.Lock()
 
     def _load(self):
         if self._model is None:
+            import torch
             from ultralytics import YOLO
 
+            self._device = "mps" if torch.backends.mps.is_available() else "cpu"
             self._model = YOLO(self.model_name)
         return self._model
 
     def detect_flat(self, rgb_frame: np.ndarray) -> list[DetectedObject]:
         """Run YOLO on a flat 2D RGB frame and return normalized 2D bounding boxes."""
-        model = self._load()
         h, w = rgb_frame.shape[:2]
-        # Ultralytics expects BGR when given numpy arrays
         bgr = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
-        results = model.predict(bgr, conf=self.conf, verbose=False)
+        with self._lock:
+            model = self._load()
+            results = model.predict(bgr, conf=self.conf, device=self._device, verbose=False)
         objects: list[DetectedObject] = []
 
         if not results:
@@ -77,11 +82,12 @@ class YoloDetector:
         dedup_angle_deg: float = 18.0,
     ) -> list[DetectedObject]:
         """Run YOLO on all projected 360-degree views and map detections to spherical boxes."""
-        model = self._load()
         raw_objs: list[DetectedObject] = []
 
         bgr_batch = [cv2.cvtColor(frame, cv2.COLOR_RGB2BGR) for _, frame in views_and_frames]
-        results = model.predict(bgr_batch, conf=self.conf, verbose=False)
+        with self._lock:
+            model = self._load()
+            results = model.predict(bgr_batch, conf=self.conf, device=self._device, verbose=False)
 
         for (view, frame), res in zip(views_and_frames, results):
             tile_h, tile_w = frame.shape[:2]
@@ -133,6 +139,7 @@ class WhisperTranscriber:
         self.model_size = model_size
         self.silence_rms_threshold = silence_rms_threshold
         self._model = None
+        self._lock = threading.Lock()
 
     def _load(self):
         if self._model is None:
@@ -151,19 +158,20 @@ class WhisperTranscriber:
         overall_rms = float(np.sqrt(np.mean(audio_16k * audio_16k)))
         if overall_rms < self.silence_rms_threshold:
             return []
-        model = self._load()
-        segments, _info = model.transcribe(audio_16k, vad_filter=True, beam_size=3)
-        chunks: list[TranscriptChunk] = []
-        for seg in segments:
-            text = seg.text.strip()
-            if text:
-                chunks.append(
-                    TranscriptChunk(
-                        start_sec=round(float(seg.start), 2),
-                        end_sec=round(float(seg.end), 2),
-                        text=text,
+        with self._lock:
+            model = self._load()
+            segments, _info = model.transcribe(audio_16k, vad_filter=True, beam_size=3)
+            chunks: list[TranscriptChunk] = []
+            for seg in segments:
+                text = seg.text.strip()
+                if text:
+                    chunks.append(
+                        TranscriptChunk(
+                            start_sec=round(float(seg.start), 2),
+                            end_sec=round(float(seg.end), 2),
+                            text=text,
+                        )
                     )
-                )
         return chunks
 
 

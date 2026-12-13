@@ -9,8 +9,8 @@ from typing import Iterator, Optional
 
 import av
 import numpy as np
-from PIL import Image, ImageOps
 import pillow_heif
+from PIL import Image, ImageOps
 
 from video_analyzer.projection import Layout360
 from video_analyzer.schemas import MediaType

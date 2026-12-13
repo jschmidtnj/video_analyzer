@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import io
 import json
 import os
-from pathlib import Path
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Literal, Optional
 
 import numpy as np
@@ -20,7 +20,6 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from video_analyzer.schemas import DetectedObject, ObjectPosition
-
 
 # --- Compact internal Pydantic schemas to minimize Gemini output tokens ---
 

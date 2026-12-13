@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Optional
 
@@ -39,14 +39,14 @@ from video_analyzer.schemas import (
     MediaType,
     VideoSegment,
 )
+from video_analyzer.segments import SegmentAccumulator as _SegmentAccumulator
 from video_analyzer.segments import (
-    SegmentAccumulator as _SegmentAccumulator,
     compute_clean_range,
     compute_visual_similarity,
     merge_similar_segments,
-    track_segment_objects as _dedup_segment_objects,
-    transcript_for_window as _transcript_for_window,
 )
+from video_analyzer.segments import track_segment_objects as _dedup_segment_objects
+from video_analyzer.segments import transcript_for_window as _transcript_for_window
 from video_analyzer.vlm import (
     GeminiAnalyzer,
     VlmPhoto360,

@@ -6,7 +6,6 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-
 MediaType = Literal["video_360", "video_flat", "photo_360", "photo_flat"]
 Prominence = Literal["primary", "secondary", "background"]
 

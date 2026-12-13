@@ -447,6 +447,7 @@ def test_single_subject_track_lock_and_clean_range(tmp_path: Path) -> None:
 
 def test_ken_burns_frame_and_schema() -> None:
     import numpy as np
+
     from video_director.exporter import render_ken_burns_frame
 
     scene = PlannedScene(
@@ -617,3 +618,23 @@ def test_tracking_deadzone_and_rate_limit(tmp_path: Path) -> None:
     kfs = synthesize_tracking_keyframes(scene, tmp_path)
     assert len(kfs) == 1
     assert 10.0 <= kfs[0].yaw <= 14.0
+
+
+def test_resolution_presets_and_bitrate_scaling(tmp_path: Path) -> None:
+    from video_director.schemas import resolve_resolution
+
+    assert resolve_resolution("16:9", "720p") == (1280, 720)
+    assert resolve_resolution("16:9", "1080p") == (1920, 1080)
+    assert resolve_resolution("16:9", "1440p") == (2560, 1440)
+    assert resolve_resolution("16:9", "4k") == (3840, 2160)
+    assert resolve_resolution("9:16", "4k") == (2160, 3840)
+    assert resolve_resolution("1:1", "1440p") == (1440, 1440)
+
+    scene = PlannedScene(id="uhd", source_file="VID_UHD.insv", start=0.0, end=5.0)
+    plan = EditPlan(project_name="uhd_test", source_dir=str(tmp_path), scenes=[scene])
+    res = export_editor_bundle(
+        plan, tmp_path / "out", resolution_override=(3840, 2160), video_codec="h264_videotoolbox", dry_run=True
+    )
+    ff_cmd = res.commands[1]
+    assert "w=3840:h=2160" in ff_cmd[ff_cmd.index("-vf") + 1]
+    assert ff_cmd[ff_cmd.index("-b:v") + 1] == "40M"

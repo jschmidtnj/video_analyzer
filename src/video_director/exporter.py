@@ -32,8 +32,8 @@ from video_director.preview import (
     load_photo_bgr,
     render_previews,
     render_proxy_rough_cut,
-    safe_slug as _safe_slug,
 )
+from video_director.preview import safe_slug as _safe_slug
 from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
 
 __all__ = [
@@ -67,9 +67,18 @@ def _resolve_binary(name: str, fallback_dirs: tuple[Path, ...] = ()) -> Optional
     return None
 
 
-def _encode_args(video_codec: str) -> list[str]:
+def _encode_args(video_codec: str, resolution: tuple[int, int] = (1920, 1080)) -> list[str]:
     if video_codec == "h264_videotoolbox":
-        return ["-c:v", "h264_videotoolbox", "-b:v", "14M", "-pix_fmt", "yuv420p"]
+        pixels = resolution[0] * resolution[1]
+        if pixels <= 1280 * 720:
+            bitrate = "8M"
+        elif pixels <= 1920 * 1080:
+            bitrate = "14M"
+        elif pixels <= 2560 * 1440:
+            bitrate = "24M"
+        else:
+            bitrate = "40M"
+        return ["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-pix_fmt", "yuv420p"]
     return ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
 
 
@@ -244,7 +253,7 @@ def build_ffmpeg_clip_command(
     """Build an FFmpeg command to export an editor-ready H.264/AAC MP4 clip."""
     width, height = resolution
     kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
-    enc = _encode_args(video_codec)
+    enc = _encode_args(video_codec, resolution)
 
     if scene.media_type == "video_360":
         vf = build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg)
@@ -359,7 +368,7 @@ def _export_animated_photo_clip(
             "-s", f"{width}x{height}", "-r", f"{fps:.3f}", "-i", "pipe:0",
             "-f", "lavfi", "-t", f"{scene.duration:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
             "-map", "0:v:0", "-map", "1:a:0",
-            *_encode_args(codec),
+            *_encode_args(codec, resolution),
             "-c:a", "aac", "-b:a", "192k",
             "-shortest", "-movflags", "+faststart",
             str(output_path),
@@ -432,7 +441,7 @@ def _export_animated_360_clip(
         if deshake:
             cmd.extend(["-vf", "deshake=rx=16:ry=16:edge=mirror"])
         cmd.extend([
-            *_encode_args(codec),
+            *_encode_args(codec, resolution),
             "-c:a", "aac", "-b:a", "192k",
             "-shortest", "-movflags", "+faststart",
             str(output_path),
@@ -511,6 +520,7 @@ def build_ffmpeg_xfade_command(
     video_codec: str = "h264_videotoolbox",
     transition_sec: float = 0.5,
     fps: float = 30.0,
+    resolution: tuple[int, int] = (1920, 1080),
 ) -> list[str]:
     """Build an FFmpeg xfade + acrossfade filtergraph command using exact probed clip durations."""
     cmd = [ffmpeg_bin, "-y"]
@@ -541,7 +551,7 @@ def build_ffmpeg_xfade_command(
     cmd.extend([
         "-filter_complex", ";".join(v_filters + a_filters),
         "-map", f"[{cur_v}]", "-map", "[aout]",
-        *_encode_args(video_codec),
+        *_encode_args(video_codec, resolution),
         "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         str(output_path),
@@ -625,6 +635,7 @@ def export_editor_bundle(
     stitch_final: bool = False,
     skip_existing: bool = True,
     workers: int = 2,
+    resolution_override: Optional[tuple[int, int]] = None,
     dry_run: bool = False,
 ) -> ExportResult:
     """Export all planned scenes to numbered editor-ready MP4s + manifest + storyboard."""
@@ -633,7 +644,7 @@ def export_editor_bundle(
     stitch_cache = cache_dir or (output_dir / ".stitch_cache")
     stitch_cache.mkdir(parents=True, exist_ok=True)
     stitcher = stitcher or Insta360RsStitcher()
-    res = plan.resolution or (1920, 1080)
+    res = resolution_override or plan.resolution or (1920, 1080)
 
     resolved_ffmpeg = _resolve_binary(ffmpeg_bin, fallback_dirs=(Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
     if not dry_run and resolved_ffmpeg is None:
@@ -876,6 +887,7 @@ def export_editor_bundle(
                     ffmpeg_bin=ffmpeg_exe,
                     video_codec=codec,
                     fps=plan.fps,
+                    resolution=res,
                 )
 
             if dry_run:

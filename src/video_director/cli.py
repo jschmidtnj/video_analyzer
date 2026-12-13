@@ -287,6 +287,12 @@ def cmd_export_clips(
         min=0,
         help="Equirectangular width for insta360-rs (0 = native full resolution for highest quality; e.g. 5760 for faster exports).",
     ),
+    resolution: Optional[str] = typer.Option(
+        None,
+        "--resolution",
+        "-r",
+        help="Output resolution preset: 720p, 1080p, 1440p, or 4k (defaults to the edit plan's resolution, 1080p).",
+    ),
     cache_dir: Optional[Path] = typer.Option(None, "--cache-dir", help="Cache directory for stitched equirectangulars."),
     stitch: bool = typer.Option(False, "--stitch", help="Also concatenate all exported clips into one stitched MP4."),
     skip_existing: bool = typer.Option(
@@ -306,8 +312,17 @@ def cmd_export_clips(
 ) -> None:
     """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the editor export data bundle."""
     from video_director.exporter import Insta360RsStitcher, export_editor_bundle
+    from video_director.schemas import resolve_resolution
 
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    res_override = None
+    if resolution is not None:
+        try:
+            res_override = resolve_resolution(plan.aspect_ratio, resolution)
+        except ValueError as exc:
+            console.print(f"[bold red]{exc}[/bold red]")
+            raise typer.Exit(code=2) from exc
+
     result = export_editor_bundle(
         plan=plan,
         output_dir=output_dir,
@@ -323,6 +338,7 @@ def cmd_export_clips(
         stitch_final=stitch,
         skip_existing=skip_existing,
         workers=workers,
+        resolution_override=res_override,
         dry_run=dry_run,
     )
 

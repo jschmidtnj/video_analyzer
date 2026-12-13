@@ -380,6 +380,7 @@ def test_format_yolo_anchors_concise_and_lossless():
 
 def test_batch_jsonl_prepare_parse_and_finalize(tmp_path: Path):
     import io
+
     import pytest
 
     from video_analyzer.vlm import GeminiAnalyzer, parse_batch_output_jsonl

@@ -10,12 +10,24 @@ from pydantic import BaseModel, Field, model_validator
 from video_analyzer.schemas import MediaType
 
 AspectRatio = Literal["16:9", "9:16", "1:1"]
+ResolutionPreset = Literal["720p", "1080p", "1440p", "4k"]
 
-DEFAULT_RESOLUTIONS: dict[AspectRatio, tuple[int, int]] = {
-    "16:9": (1920, 1080),
-    "9:16": (1080, 1920),
-    "1:1": (1080, 1080),
+RESOLUTION_PRESETS: dict[ResolutionPreset, dict[AspectRatio, tuple[int, int]]] = {
+    "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)},
+    "1080p": {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080)},
+    "1440p": {"16:9": (2560, 1440), "9:16": (1440, 2560), "1:1": (1440, 1440)},
+    "4k": {"16:9": (3840, 2160), "9:16": (2160, 3840), "1:1": (2160, 2160)},
 }
+
+DEFAULT_RESOLUTIONS: dict[AspectRatio, tuple[int, int]] = RESOLUTION_PRESETS["1080p"]
+
+
+def resolve_resolution(aspect_ratio: AspectRatio, preset: str = "1080p") -> tuple[int, int]:
+    """Return (width, height) for *aspect_ratio* and resolution *preset* (720p, 1080p, 1440p, 4k)."""
+    key = preset.strip().lower()
+    if key not in RESOLUTION_PRESETS:
+        raise ValueError(f"Unsupported resolution preset '{preset}'. Choose from: 720p, 1080p, 1440p, 4k.")
+    return RESOLUTION_PRESETS[key][aspect_ratio]  # type: ignore[index]
 
 
 class CameraKeyframe(BaseModel):

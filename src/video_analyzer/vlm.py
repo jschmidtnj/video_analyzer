@@ -499,20 +499,30 @@ class GeminiAnalyzer:
         self,
         jsonl_path: Path,
         display_name: str = "video-analyzer-batch",
+        max_retries: int = 4,
     ) -> str:
         """Upload a JSONL batch file, submit a Gemini Batch job, and return its job_name."""
-        uploaded = self.client.files.upload(
-            file=str(jsonl_path),
-            config=types.UploadFileConfig(display_name=display_name, mime_type="jsonl"),
-        )
-        job = self.client.batches.create(
-            model=self.model,
-            src=uploaded.name,
-            config=types.CreateBatchJobConfig(display_name=display_name),
-        )
-        if not job.name:
-            raise RuntimeError("Gemini batch job creation returned no job name.")
-        return job.name
+        last_exc: Exception | None = None
+        for attempt in range(max_retries):
+            try:
+                uploaded = self.client.files.upload(
+                    file=str(jsonl_path),
+                    config=types.UploadFileConfig(display_name=display_name, mime_type="jsonl"),
+                )
+                job = self.client.batches.create(
+                    model=self.model,
+                    src=uploaded.name,
+                    config=types.CreateBatchJobConfig(display_name=display_name),
+                )
+                if not job.name:
+                    raise RuntimeError("Gemini batch job creation returned no job name.")
+                return job.name
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 >= max_retries:
+                    raise
+                time.sleep(min(30.0, 3.0 * (2**attempt)))
+        raise RuntimeError(f"Failed to submit batch job: {last_exc}")
 
     def poll_and_download_batch(
         self,
@@ -521,8 +531,17 @@ class GeminiAnalyzer:
         on_poll: Callable[[str, str], None] | None = None,
     ) -> tuple[dict[str, str], TokenUsage]:
         """Poll an existing Gemini Batch job until completion and download parsed JSONL results."""
+        consecutive_errors = 0
         while True:
-            job = self.client.batches.get(name=job_name)
+            try:
+                job = self.client.batches.get(name=job_name)
+                consecutive_errors = 0
+            except Exception:
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    raise
+                time.sleep(min(30.0, poll_interval_sec))
+                continue
             state_str = str(getattr(job.state, "name", job.state))
             if on_poll is not None:
                 on_poll(job_name, state_str)

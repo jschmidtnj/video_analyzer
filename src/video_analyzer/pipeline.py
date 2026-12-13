@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO
+from typing import IO, Literal
 
 import cv2
 import numpy as np
@@ -48,6 +48,7 @@ from video_analyzer.segments import (
 from video_analyzer.segments import track_segment_objects as _dedup_segment_objects
 from video_analyzer.segments import transcript_for_window as _transcript_for_window
 from video_analyzer.vlm import (
+    AgyCliAnalyzer,
     GeminiAnalyzer,
     VlmPhoto360,
     VlmPhotoFlat,
@@ -77,6 +78,7 @@ class PipelineConfig:
     model: str = "gemini-4-hydrogen"
     thinking_level: str = "LOW"
     media_resolution: str = "MEDIA_RESOLUTION_MEDIUM"
+    runner: Literal["cli", "api"] = "cli"
     sample_fps: float = 1.0
     segment_sec: float = 2.0
     max_segment_sec: float = 24.0
@@ -317,15 +319,20 @@ class MediaAnalyzerPipeline:
         self.config = config
         self.yolo = YoloDetector(model_name=config.yolo_model, conf=config.yolo_conf)
         self.whisper = None if config.skip_whisper else WhisperTranscriber(model_size=config.whisper_model)
-        self.gemini = (
-            None
-            if config.skip_vlm
-            else GeminiAnalyzer(
+        self.gemini: GeminiAnalyzer | AgyCliAnalyzer | None
+        if config.skip_vlm:
+            self.gemini = None
+        elif config.runner == "cli":
+            self.gemini = AgyCliAnalyzer(
+                model=config.model,
+                thinking_level=config.thinking_level,
+            )
+        else:
+            self.gemini = GeminiAnalyzer(
                 model=config.model,
                 thinking_level=config.thinking_level,
                 media_resolution=config.media_resolution,
             )
-        )
 
     def _run_local_photo(self, item: MediaItem) -> _LocalPhotoData:
         is_360 = item.media_type == "photo_360"

@@ -146,6 +146,11 @@ def run(
         None, "--limit", "-n", min=1, help="Process at most N media items (after --skip)."
     ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Re-analyze even if output JSON exists."),
+    runner: str = typer.Option(
+        "cli",
+        "--runner",
+        help="VLM runner: 'cli' (Antigravity CLI `agy` via subscription, default) or 'api' (Gemini API via GEMINI_API_KEY).",
+    ),
     model: str = typer.Option("gemini-4-hydrogen", "--model", help="Gemini model ID."),
     thinking_level: str = typer.Option(
         "LOW",
@@ -224,10 +229,15 @@ def run(
         table.add_row("...", "...", f"+{len(items) - 20} more", "")
     console.print(table)
 
+    if runner not in ("cli", "api"):
+        raise typer.BadParameter("runner must be one of: cli, api")
+    effective_runner = "api" if batch else runner
+
     cfg = PipelineConfig(
         model=model,
         thinking_level=thinking_level,
         media_resolution=media_resolution,
+        runner=effective_runner,  # type: ignore[arg-type]
         sample_fps=sample_fps,
         segment_sec=segment_sec,
         max_segment_sec=max_segment_sec,
@@ -241,7 +251,7 @@ def run(
     pipeline = MediaAnalyzerPipeline(cfg)
 
     if batch and not skip_vlm:
-        assert pipeline.gemini is not None
+        assert isinstance(pipeline.gemini, GeminiAnalyzer)
         to_process = []
         for idx, item in enumerate(items, start=1):
             out_file = output_path_for(item.source_path, output_dir)
@@ -340,8 +350,11 @@ def run(
         usage_str = ""
         if pipeline.gemini is not None:
             u = pipeline.gemini.last_usage
-            cost = u.estimate_cost_usd(model)
-            cost_part = f" | est. ${cost:.4f}" if cost is not None else ""
+            if effective_runner == "cli":
+                cost_part = " | agy subscription"
+            else:
+                cost = u.estimate_cost_usd(model)
+                cost_part = f" | est. ${cost:.4f}" if cost is not None else ""
             usage_str = (
                 f" [dim]({u.input_tokens:,} in / {u.output_tokens:,} out"
                 f" + {u.thought_tokens:,} thought{seg_part}{cost_part})[/dim]"
@@ -351,14 +364,22 @@ def run(
 
     if pipeline.gemini is not None and analyzed_count > 0:
         tot = pipeline.gemini.total_usage
-        tot_cost = tot.estimate_cost_usd(model)
-        cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
-        console.print(
-            f"\n[bold]Batch usage ({analyzed_count} file(s), {model}):[/bold] "
-            f"{tot.input_tokens:,} input, {tot.output_tokens:,} output, "
-            f"{tot.thought_tokens:,} thought tokens ({tot.calls} API calls) | "
-            f"[bold green]Est. cost: {cost_str}[/bold green]"
-        )
+        if effective_runner == "cli":
+            console.print(
+                f"\n[bold]Analysis usage ({analyzed_count} file(s), {model} via agy CLI):[/bold] "
+                f"{tot.input_tokens:,} input, {tot.output_tokens:,} output, "
+                f"{tot.thought_tokens:,} thought tokens ({tot.calls} CLI calls) | "
+                f"[bold green]Included in subscription[/bold green]"
+            )
+        else:
+            tot_cost = tot.estimate_cost_usd(model)
+            cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
+            console.print(
+                f"\n[bold]Batch usage ({analyzed_count} file(s), {model}):[/bold] "
+                f"{tot.input_tokens:,} input, {tot.output_tokens:,} output, "
+                f"{tot.thought_tokens:,} thought tokens ({tot.calls} API calls) | "
+                f"[bold green]Est. cost: {cost_str}[/bold green]"
+            )
 
 
 if __name__ == "__main__":

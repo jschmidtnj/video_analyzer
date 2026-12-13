@@ -34,8 +34,8 @@ This repository has two cleanly separated Python packages managed with **Poetry*
 ## Common Commands
 
 ```bash
-# Analyze media (Gemini Batch API, 50% discount, resumable checkpoint in .batch_state/)
-poetry run analyze-media <media_dir> --batch --workers 4
+# Analyze media (default: --runner cli via Antigravity subscription; add --batch for Gemini Batch API)
+poetry run analyze-media <media_dir>
 
 # Build 2-tier catalog
 poetry run video-director build-catalog <media_dir> -o runs/<project>/catalog.json

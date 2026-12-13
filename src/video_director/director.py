@@ -326,6 +326,73 @@ def build_agy_cli_command(
     return cmd
 
 
+def _short_log_path(raw_path: object) -> str:
+    text = str(raw_path or "")
+    try:
+        cwd_prefix = str(Path.cwd()) + "/"
+        if text.startswith(cwd_prefix):
+            return text[len(cwd_prefix):]
+    except Exception:
+        pass
+    return text
+
+
+def _format_agy_tool_detail(tool_name: str, tool_info: dict, state: str) -> str:
+    params = tool_info.get("parameters")
+    if not isinstance(params, dict):
+        params = {}
+
+    detail = tool_name
+    path_val = params.get("Path") or params.get("TargetFile") or params.get("AbsolutePath") or params.get("path")
+    cmd_val = params.get("CommandLine") or params.get("command")
+    query_val = params.get("Query") or params.get("Pattern") or params.get("query")
+    dir_val = params.get("SearchPath") or params.get("DirectoryPath") or params.get("SearchDirectory")
+
+    if cmd_val:
+        cmd_clean = " ".join(str(cmd_val).split())
+        if len(cmd_clean) > 180:
+            cmd_clean = cmd_clean[:177] + "..."
+        detail = f"{tool_name}: {cmd_clean}"
+    elif path_val:
+        short_p = _short_log_path(path_val)
+        start_l = params.get("StartLine")
+        end_l = params.get("EndLine")
+        if start_l is not None and end_l is not None:
+            line_info = f" (L{start_l}-{end_l})"
+        elif start_l is not None:
+            line_info = f" (L{start_l}+)"
+        else:
+            line_info = ""
+        detail = f"{tool_name} {short_p}{line_info}"
+    elif query_val or dir_val:
+        parts = []
+        if query_val:
+            parts.append(f'"{str(query_val)[:80]}"')
+        if dir_val:
+            parts.append(f"in {_short_log_path(dir_val)}")
+        detail = f"{tool_name} {' '.join(parts)}"
+    elif params:
+        kv_parts = []
+        for k, v in params.items():
+            s = " ".join(str(v).split())
+            if len(s) > 60:
+                s = f"<{len(s)} chars>"
+            kv_parts.append(f"{k}={s}")
+        joined = ", ".join(kv_parts)
+        if len(joined) > 160:
+            joined = joined[:157] + "..."
+        detail = f"{tool_name}({joined})"
+
+    if state in ("DONE", "ERROR"):
+        out = tool_info.get("error") or tool_info.get("output")
+        if isinstance(out, str) and out.strip():
+            out_clean = " ".join(out.split())
+            if len(out_clean) > 140:
+                out_clean = out_clean[:137] + "..."
+            detail = f"{detail} -> {out_clean}"
+    return detail
+
+
 def _format_agy_stream_event(line: str) -> Optional[str]:
     """Format a single `agy --output-format stream-json` NDJSON line into concise live progress text."""
     stripped = line.strip()
@@ -338,39 +405,76 @@ def _format_agy_stream_event(line: str) -> Optional[str]:
     if not isinstance(ev, dict):
         return stripped
 
-    ev_type = str(ev.get("type") or ev.get("event") or "")
-    if ev_type in ("tool_use", "tool_call"):
-        name = ev.get("name") or ev.get("tool") or "tool"
-        args = ev.get("input") or ev.get("args") or {}
-        summary = json.dumps(args)[:120] if isinstance(args, dict) else str(args)[:120]
-        return f"[agy tool] {name} {summary}"
-    if ev_type == "tool_result":
-        name = ev.get("name") or ev.get("tool") or "tool"
-        is_err = ev.get("is_error") or ev.get("error")
-        status = "ERROR" if is_err else "ok"
-        return f"[agy result] {name}: {status}"
+    ev_type = str(ev.get("event") or ev.get("type") or "")
+
+    # agy 1.5+ native stream-json schema: init / step_update / result
+    if ev_type == "init":
+        cid = ev.get("conversation_id", "")
+        init_info = ev.get("init") if isinstance(ev.get("init"), dict) else {}
+        model_name = init_info.get("model", "")
+        model_str = f" model={model_name}" if model_name else ""
+        return f"[agy init] conversation={cid}{model_str}"
+
+    if ev_type == "step_update":
+        su = ev.get("step_update")
+        if isinstance(su, dict):
+            delta = su.get("text_delta")
+            if isinstance(delta, str) and delta.strip():
+                return delta.rstrip("\n")
+            step_type = str(su.get("step_type") or "")
+            state = str(su.get("state") or "")
+            idx = su.get("step_index", "?")
+            dur = su.get("duration_seconds")
+            dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+
+            if step_type == "agent_response" and state == "DONE":
+                usage = su.get("usage") if isinstance(su.get("usage"), dict) else {}
+                think_tok = usage.get("thinking_tokens")
+                out_tok = usage.get("output_tokens")
+                if think_tok or out_tok:
+                    tok_parts = []
+                    if think_tok:
+                        tok_parts.append(f"{think_tok} think")
+                    if out_tok:
+                        tok_parts.append(f"{out_tok} out")
+                    return f"[agy #{idx}] model [DONE]{dur_str} — {', '.join(tok_parts)} tok"
+                return None
+
+            if step_type and step_type not in ("user_input", "agent_response") and state in ("ACTIVE", "DONE", "ERROR"):
+                tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                tool_name = str(su.get("tool_name") or tool_info.get("name") or "")
+                if tool_name and tool_info:
+                    extra_str = f" — {_format_agy_tool_detail(tool_name, tool_info, state)}"
+                else:
+                    extra = tool_name or su.get("summary") or su.get("command") or su.get("path") or ""
+                    extra_str = f" — {str(extra)[:140]}" if extra else ""
+                return f"[agy #{idx}] {step_type} [{state}]{dur_str}{extra_str}"
+        return None
+
+    if ev_type == "result":
+        res = ev.get("result")
+        if isinstance(res, dict):
+            status = res.get("status", "DONE")
+            turns = res.get("num_turns", "?")
+            dur = res.get("duration_seconds")
+            dur_str = f"{dur:.1f}s" if isinstance(dur, (int, float)) else "?"
+            usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+            tok_str = ""
+            if usage.get("total_tokens"):
+                tok_str = (
+                    f" tokens(in={usage.get('input_tokens', 0)}, "
+                    f"out={usage.get('output_tokens', 0)}, "
+                    f"think={usage.get('thinking_tokens', 0)})"
+                )
+            header = f"[agy result] status={status} turns={turns} duration={dur_str}{tok_str}"
+            resp = res.get("response")
+            if isinstance(resp, str) and resp.strip():
+                return f"{header}\n{resp.strip()}"
+            return header
+
     if ev_type in ("error",):
         return f"[agy error] {ev.get('message') or ev.get('error') or stripped}"
 
-    # Extract text from assistant/message/delta/result shapes
-    for key in ("delta", "text", "result", "content", "message"):
-        val = ev.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-        if isinstance(val, dict):
-            nested = val.get("text") or val.get("content")
-            if isinstance(nested, str) and nested.strip():
-                return nested.strip()
-            if isinstance(nested, list):
-                parts = []
-                for item in nested:
-                    if isinstance(item, dict):
-                        if item.get("type") in ("tool_use", "tool_call"):
-                            parts.append(f"[agy tool] {item.get('name', 'tool')}")
-                        elif isinstance(item.get("text"), str) and item["text"].strip():
-                            parts.append(item["text"].strip())
-                if parts:
-                    return "\n".join(parts)
     return None
 
 

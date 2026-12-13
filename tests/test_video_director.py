@@ -467,3 +467,77 @@ def test_ken_burns_frame_and_schema() -> None:
         assert f0.shape == (360, 640, 3)
         assert f1.shape == (360, 640, 3)
         assert not np.array_equal(f0, f1)
+
+
+def test_format_agy_stream_event_tool_details() -> None:
+    from video_director.director import _format_agy_stream_event
+
+    init_line = json.dumps({
+        "event": "init",
+        "conversation_id": "abc-123",
+        "init": {"model": "gemini-4-neon"},
+    })
+    assert _format_agy_stream_event(init_line) == "[agy init] conversation=abc-123 model=gemini-4-neon"
+
+    read_active = json.dumps({
+        "event": "step_update",
+        "step_update": {
+            "step_index": 2,
+            "state": "ACTIVE",
+            "step_type": "tool",
+            "tool_name": "read_file",
+            "tool_info": {
+                "name": "read_file",
+                "parameters": {"Path": "/tmp/catalog_index.json", "StartLine": 1, "EndLine": 800},
+            },
+        },
+    })
+    assert _format_agy_stream_event(read_active) == "[agy #2] tool [ACTIVE] — read_file /tmp/catalog_index.json (L1-800)"
+
+    read_done = json.dumps({
+        "event": "step_update",
+        "step_update": {
+            "step_index": 2,
+            "state": "DONE",
+            "step_type": "tool",
+            "tool_name": "read_file",
+            "duration_seconds": 0.42,
+            "tool_info": {
+                "name": "read_file",
+                "parameters": {"Path": "/tmp/catalog_index.json", "StartLine": 1, "EndLine": 800},
+                "output": "800 lines, 42100 bytes",
+            },
+        },
+    })
+    assert _format_agy_stream_event(read_done) == (
+        "[agy #2] tool [DONE] (0.4s) — read_file /tmp/catalog_index.json (L1-800) -> 800 lines, 42100 bytes"
+    )
+
+    cmd_active = json.dumps({
+        "event": "step_update",
+        "step_update": {
+            "step_index": 5,
+            "state": "ACTIVE",
+            "step_type": "tool",
+            "tool_name": "run_command",
+            "tool_info": {
+                "name": "run_command",
+                "parameters": {"CommandLine": "poetry run video-director inspect-clips cat.json VID_001.insv"},
+            },
+        },
+    })
+    assert _format_agy_stream_event(cmd_active) == (
+        "[agy #5] tool [ACTIVE] — run_command: poetry run video-director inspect-clips cat.json VID_001.insv"
+    )
+
+    think_done = json.dumps({
+        "event": "step_update",
+        "step_update": {
+            "step_index": 1,
+            "state": "DONE",
+            "step_type": "agent_response",
+            "duration_seconds": 2.54,
+            "usage": {"thinking_tokens": 63, "output_tokens": 106},
+        },
+    })
+    assert _format_agy_stream_event(think_done) == "[agy #1] model [DONE] (2.5s) — 63 think, 106 out tok"

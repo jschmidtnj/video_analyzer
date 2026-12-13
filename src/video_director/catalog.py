@@ -91,8 +91,15 @@ class MediaCatalogIndex(BaseModel):
     entries: list[CatalogIndexEntry]
 
 
-def build_catalog_index(catalog: MediaCatalog) -> MediaCatalogIndex:
-    """Create a compact MediaCatalogIndex from a full MediaCatalog."""
+def _truncate_text(text: str, max_chars: int) -> str:
+    clean = " ".join(text.split())
+    if len(clean) <= max_chars:
+        return clean
+    return clean[: max_chars - 1].rstrip() + "…"
+
+
+def build_catalog_index(catalog: MediaCatalog, max_summary_chars: int = 85, max_tags: int = 3) -> MediaCatalogIndex:
+    """Create a compact MediaCatalogIndex from a full MediaCatalog (fits in one read)."""
     index_entries: list[CatalogIndexEntry] = []
     for e in catalog.entries:
         sharpness_vals = [s.sharpness for s in e.segments if s.sharpness is not None]
@@ -100,13 +107,12 @@ def build_catalog_index(catalog: MediaCatalog) -> MediaCatalogIndex:
         index_entries.append(
             CatalogIndexEntry(
                 file=e.file,
-                proxy_file=e.proxy_file,
                 type=e.type,
                 captured_at=e.captured_at,
                 duration=e.duration,
-                summary=e.summary,
+                summary=_truncate_text(e.summary, max_summary_chars),
                 activity=e.activity,
-                tags=e.tags,
+                tags=e.tags[:max_tags],
                 segment_count=len(e.segments),
                 max_sharpness=round(max(sharpness_vals), 3) if sharpness_vals else None,
                 avg_stability=round(sum(stability_vals) / len(stability_vals), 3) if stability_vals else None,
@@ -263,3 +269,93 @@ def build_catalog(media_dir: Path, max_objects_per_segment: int = 4) -> MediaCat
         total_duration_sec=total_dur,
         entries=entries,
     )
+
+
+def serialize_catalog_index(index: MediaCatalogIndex) -> str:
+    """Serialize *index* as valid JSON with one compact line per clip (fits in a single read)."""
+    header = {
+        "source_dir": index.source_dir,
+        "clip_count": index.clip_count,
+        "total_duration_sec": index.total_duration_sec,
+    }
+    lines = ["{"]
+    for k, v in header.items():
+        lines.append(f'  "{k}": {json.dumps(v)},')
+    lines.append('  "entries": [')
+    n = len(index.entries)
+    for i, entry in enumerate(index.entries):
+        comma = "," if i + 1 < n else ""
+        row = json.dumps(entry.model_dump(exclude_none=True), separators=(",", ":"))
+        lines.append(f"    {row}{comma}")
+    lines.append("  ]")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def format_inspected_clips(
+    clips: list[CatalogEntry],
+    include_background: bool = False,
+    min_sharpness: float = 0.0,
+    max_segments: int | None = 8,
+) -> str:
+    """Format inspected clips as compact valid JSON (one line per segment) to avoid tool truncation."""
+    lines = ["["]
+    for ci, clip in enumerate(clips):
+        clip_comma = "," if ci + 1 < len(clips) else ""
+        meta = clip.model_dump(exclude={"segments", "photo_objects", "proxy_file"}, exclude_none=True)
+        if isinstance(meta.get("summary"), str):
+            meta["summary"] = _truncate_text(meta["summary"], 140)
+        lines.append("  {")
+        for k, v in meta.items():
+            lines.append(f'    "{k}": {json.dumps(v, separators=(",", ":"))},')
+
+        if clip.photo_objects:
+            objs = [
+                o.model_dump(exclude_none=True)
+                for o in clip.photo_objects
+                if include_background or o.prominence != "background"
+            ]
+            lines.append(f'    "photo_objects": {json.dumps(objs, separators=(",", ":"))},')
+
+        filtered = [
+            seg for seg in clip.segments if not (min_sharpness > 0.0 and (seg.sharpness or 0.0) < min_sharpness)
+        ]
+        omitted = 0
+        if max_segments is not None and max_segments > 0 and len(filtered) > max_segments:
+            omitted = len(filtered) - max_segments
+            ranked = sorted(
+                filtered,
+                key=lambda s: (s.sharpness or 0.0) + (s.stability or 0.0) + (0.2 if s.clean_range else 0.0),
+                reverse=True,
+            )[:max_segments]
+            filtered = sorted(ranked, key=lambda s: s.start)
+
+        segs = []
+        for seg in filtered:
+            seg_d = seg.model_dump(exclude={"key_objects"}, exclude_none=True)
+            if isinstance(seg_d.get("description"), str):
+                seg_d["description"] = _truncate_text(seg_d["description"], 150)
+            if isinstance(seg_d.get("transcript"), str):
+                seg_d["transcript"] = _truncate_text(seg_d["transcript"], 100)
+            objs = []
+            for o in seg.key_objects:
+                if not include_background and o.prominence == "background":
+                    continue
+                od = o.model_dump(exclude_none=True)
+                if isinstance(od.get("description"), str):
+                    od["description"] = _truncate_text(od["description"], 50)
+                objs.append(od)
+            if objs:
+                seg_d["key_objects"] = objs
+            segs.append(seg_d)
+
+        if omitted > 0:
+            lines.append(f'    "segments_omitted": {omitted},')
+        lines.append('    "segments": [')
+        for si, sd in enumerate(segs):
+            s_comma = "," if si + 1 < len(segs) else ""
+            lines.append(f"      {json.dumps(sd, separators=(',', ':'))}{s_comma}")
+        lines.append("    ]")
+        lines.append(f"  }}{clip_comma}")
+    lines.append("]")
+    return "\n".join(lines)

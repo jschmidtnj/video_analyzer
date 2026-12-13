@@ -13,7 +13,12 @@ from typing import Literal
 
 from pydantic import ValidationError
 
-from video_director.catalog import MediaCatalog, inspect_catalog_clips, search_catalog_entries
+from video_director.catalog import (
+    MediaCatalog,
+    format_inspected_clips,
+    inspect_catalog_clips,
+    search_catalog_entries,
+)
 from video_director.preview import render_previews
 from video_director.schemas import AspectRatio, EditPlan
 
@@ -81,13 +86,13 @@ def build_director_tools(
         return json.dumps(results, indent=2)
 
     def inspect_clips(filenames: list[str]) -> str:
-        """Return full segment timestamps, quality metrics, and object yaw/pitch coordinates for shortlisted clips.
+        """Return compact segment timestamps, quality metrics, and primary/secondary object yaw/pitch coordinates.
 
         Args:
             filenames: List of clip filenames (or stems) to inspect.
         """
         matched = inspect_catalog_clips(catalog, filenames)
-        return json.dumps([m.model_dump(exclude_none=True) for m in matched], indent=2)
+        return format_inspected_clips(matched)
 
     def save_edit_plan(plan_json: str) -> str:
         """Validate a JSON string against the EditPlan schema (+ on-disk files) and write it to disk.

@@ -14,8 +14,10 @@ from video_director.catalog import (
     MediaCatalog,
     build_catalog,
     build_catalog_index,
+    format_inspected_clips,
     inspect_catalog_clips,
     search_catalog_entries,
+    serialize_catalog_index,
 )
 from video_director.schemas import EditPlan
 
@@ -50,7 +52,7 @@ def cmd_build_catalog(
 
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(catalog.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
-    idx_path.write_text(index.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+    idx_path.write_text(serialize_catalog_index(index), encoding="utf-8")
     console.print(
         f"Wrote [green]{output}[/green] & [cyan]{idx_path}[/cyan]: "
         f"[bold]{catalog.clip_count}[/bold] clips ({catalog.total_duration_sec:.1f}s total)."
@@ -81,16 +83,35 @@ def cmd_search_catalog(
 def cmd_inspect_clips(
     catalog_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to full catalog.json."),
     files: list[str] = typer.Argument(..., help="One or more clip filenames (or stems) to inspect."),
+    all_objects: bool = typer.Option(
+        False,
+        "--all-objects",
+        help="Include background-prominence objects (omitted by default to keep output compact).",
+    ),
+    min_sharpness: float = typer.Option(
+        0.0, "--min-sharpness", min=0.0, max=1.0, help="Only print segments with sharpness >= this value."
+    ),
+    max_segments: int = typer.Option(
+        8,
+        "--max-segments",
+        min=0,
+        help="Max top segments per clip (0 = all segments; default 8 keeps output concise).",
+    ),
 ) -> None:
-    """Print full segment details and spherical coordinates for shortlisted clips."""
+    """Print compact segment details and spherical coordinates for shortlisted clips."""
     catalog = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
     matched = inspect_catalog_clips(catalog, files)
     if not matched:
         console.print("[yellow]No matching clips found.[/yellow]")
         raise typer.Exit(code=1)
-    import json
-
-    print(json.dumps([m.model_dump(exclude_none=True) for m in matched], indent=2))
+    print(
+        format_inspected_clips(
+            matched,
+            include_background=all_objects,
+            min_sharpness=min_sharpness,
+            max_segments=max_segments if max_segments > 0 else None,
+        )
+    )
 
 
 @app.command("plan-edit")
@@ -139,10 +160,7 @@ def cmd_plan_edit(
     index_path = catalog_path.with_name(f"{catalog_path.stem}_index.json")
     if not index_path.exists():
         loaded_cat = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
-        index_path.write_text(
-            build_catalog_index(loaded_cat).model_dump_json(indent=2, exclude_none=True),
-            encoding="utf-8",
-        )
+        index_path.write_text(serialize_catalog_index(build_catalog_index(loaded_cat)), encoding="utf-8")
 
     from video_director.director import run_director_agent
 
@@ -304,15 +322,11 @@ def cmd_chat(
         catalog = build_catalog(media_dir)
         cat_file.parent.mkdir(parents=True, exist_ok=True)
         cat_file.write_text(catalog.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
-        index_file.write_text(
-            build_catalog_index(catalog).model_dump_json(indent=2, exclude_none=True), encoding="utf-8"
-        )
+        index_file.write_text(serialize_catalog_index(build_catalog_index(catalog)), encoding="utf-8")
         console.print(f"Indexed [bold]{len(catalog.clips)}[/bold] clips ({catalog.total_duration_sec:.1f}s).")
     elif not index_file.exists():
         loaded_cat = MediaCatalog.model_validate_json(cat_file.read_text(encoding="utf-8"))
-        index_file.write_text(
-            build_catalog_index(loaded_cat).model_dump_json(indent=2, exclude_none=True), encoding="utf-8"
-        )
+        index_file.write_text(serialize_catalog_index(build_catalog_index(loaded_cat)), encoding="utf-8")
 
     from video_director.director import run_director_agent, run_refine_agent
 

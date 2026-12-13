@@ -734,3 +734,67 @@ def test_chat_command_help_and_export_parser(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert "intro" in res.output
     assert "Goodbye!" in res.output
+
+
+def test_compact_catalog_index_and_inspect_formatting(tmp_path: Path) -> None:
+    from video_director.catalog import MediaCatalogIndex, format_inspected_clips, serialize_catalog_index
+
+    analysis = {
+        "file": "VID_COMPACT.insv",
+        "type": "video_360",
+        "duration": 10.0,
+        "summary": "Beach walk.",
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 10.0,
+                "description": "Walking.",
+                "sharpness": 0.85,
+                "clean_range": [1.0, 9.0],
+                "objects": [
+                    {
+                        "label": "person",
+                        "prominence": "primary",
+                        "positions": [{"start": 1.0, "end": 5.0, "yaw": 10.0, "pitch": 0.0}],
+                    },
+                    {
+                        "label": "car",
+                        "prominence": "background",
+                        "positions": [{"start": 1.0, "end": 5.0, "yaw": -90.0, "pitch": 0.0}],
+                    },
+                ],
+            }
+        ],
+    }
+    (tmp_path / "VID_COMPACT_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    cat = build_catalog(tmp_path)
+    idx = build_catalog_index(cat)
+    compact_idx = serialize_catalog_index(idx)
+    # Valid JSON and compact (under 10 lines for 1 clip)
+    assert len(compact_idx.splitlines()) <= 10
+    parsed_idx = MediaCatalogIndex.model_validate_json(compact_idx)
+    assert parsed_idx.clip_count == 1
+
+    # Compact inspect omits background objects by default, includes them with include_background=True
+    compact_insp = format_inspected_clips(cat.entries)
+    assert '"prominence":"primary"' in compact_insp
+    assert '"prominence":"background"' not in compact_insp
+    assert '"prominence":"background"' in format_inspected_clips(cat.entries, include_background=True)
+
+    # max_segments caps long clips to top-scoring segments in chronological order
+    long_analysis = {
+        "file": "VID_LONG2.insv",
+        "type": "video_360",
+        "duration": 40.0,
+        "summary": "Long clip.",
+        "segments": [
+            {"start": float(i * 4), "end": float((i + 1) * 4), "description": f"Seg {i}", "sharpness": 0.5 + 0.04 * i}
+            for i in range(10)
+        ],
+    }
+    (tmp_path / "VID_LONG2_analysis.json").write_text(json.dumps(long_analysis), encoding="utf-8")
+    cat2 = build_catalog(tmp_path)
+    capped = json.loads(format_inspected_clips(inspect_catalog_clips(cat2, ["VID_LONG2.insv"]), max_segments=3))
+    assert capped[0]["segments_omitted"] == 7
+    assert len(capped[0]["segments"]) == 3
+    assert [s["start"] for s in capped[0]["segments"]] == sorted(s["start"] for s in capped[0]["segments"])

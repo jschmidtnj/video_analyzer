@@ -19,8 +19,8 @@ Use this workflow when the user wants to plan, refine, preview, or export a vide
      --prompt "<creative brief>" --duration 300 --name <project> -o runs/<project>/edit_plan.json
    ```
 2. **Or shortlist & draft manually from `catalog_index.json` first (do NOT read the full `catalog.json` end-to-end)**:
-   - Read `runs/<project>/catalog_index.json` in a single read (or search with `poetry run video-director search-catalog runs/<project>/catalog.json --query "..." --min-sharpness 0.7`) to pick diverse, high-sharpness, high-stability candidate clips.
-   - Fetch full segment timestamps, `clean_range` (if present, prefer trimming inside it to avoid blurry edges), and `prominence` (`primary` / `secondary` / `background`) + spherical `yaw`/`pitch` coordinates ONLY for shortlisted clips:
+   - Read `runs/<project>/catalog_index.json` (1 compact line per clip — fits in a single read) or search with `poetry run video-director search-catalog runs/<project>/catalog.json --query "..." --min-sharpness 0.7` to pick diverse, high-sharpness, high-stability candidate clips.
+   - Fetch compact segment timestamps, `clean_range` (if present, prefer trimming inside it to avoid blurry edges), and `prominence` (`primary` / `secondary`; background omitted by default) + spherical `yaw`/`pitch` coordinates ONLY for shortlisted clips (batch 6–10 clips per call to keep outputs concise):
      ```bash
      poetry run video-director inspect-clips runs/<project>/catalog.json <file1.insv> <file2.insv> ...
      ```
@@ -42,4 +42,4 @@ Use this workflow when the user wants to plan, refine, preview, or export a vide
    ```bash
    poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
    ```
-   Produces numbered editor-ready `.mp4` clips, `manifest.json`, `storyboard.md` (editor export data), and a stitched `<project>_stitched.mp4` (with exact probed-duration `xfade`/`acrossfade` + loudness normalization). Defaults to highest quality (`flow-state` stabilization so yaw matches `.lrv` previews 1:1, `optical-flow` seam optimization, native full-resolution stitching, `--workers 3`, `--skip-existing` for resumable re-runs, and automatic `deshake` fallback if a clip cannot initialize gravity). Verify the final stitched MP4 with `ffprobe` (duration + video stream `nb_frames`) when done.
+   Produces numbered editor-ready `.mp4` clips, `manifest.json`, `storyboard.md` (editor export data), and a stitched `<project>_stitched.mp4` (with exact probed-duration `xfade`/`acrossfade` + loudness normalization). Defaults to highest quality (`flow-state` stabilization so yaw matches `.lrv` previews 1:1, `optical-flow` seam optimization, native full-resolution stitching, `1080p` output with optional `--resolution 720p|1080p|1440p|4k`, `--workers 3`, `--skip-existing` for resumable re-runs, and automatic `deshake` fallback if a clip cannot initialize gravity). For faster non-rough-cut exports, pass `--stitch-width 5760 --stitching-optimization dynamic`. Or use `poetry run video-director chat <media_dir> --name <project>` for an interactive human-in-the-loop terminal loop (`/preview`, `/export fast`, `/export high`). Verify the final stitched MP4 with `ffprobe` (duration + video stream `nb_frames`) when done.

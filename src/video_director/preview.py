@@ -117,6 +117,15 @@ def _build_contact_sheets(
     return written
 
 
+def _resolve_preview_media(scene: PlannedScene, source_root: Path) -> Path:
+    """Resolve the best preview media path for *scene*, auto-discovering sibling `.lrv` proxies."""
+    proxy = scene.resolve_proxy_path(source_root)
+    src_path = scene.resolve_source_path(source_root)
+    if proxy is None or not proxy.exists():
+        proxy = find_proxy_for_media(src_path)
+    return proxy if (proxy is not None and proxy.exists()) else src_path
+
+
 def render_previews(
     plan: EditPlan,
     output_dir: Path,
@@ -135,8 +144,7 @@ def render_previews(
 
     for idx, raw_scene in enumerate(plan.scenes, start=1):
         scene = resolve_scene_keyframes(raw_scene, source_root)
-        proxy = scene.resolve_proxy_path(source_root)
-        media_path = proxy if (proxy is not None and proxy.exists()) else scene.resolve_source_path(source_root)
+        media_path = _resolve_preview_media(scene, source_root)
         if not media_path.exists():
             raise FileNotFoundError(f"Scene '{scene.id}': media not found at {media_path}")
 
@@ -260,8 +268,7 @@ def render_proxy_rough_cut(
         try:
             for idx, raw_scene in enumerate(plan.scenes, start=1):
                 scene = resolve_scene_keyframes(raw_scene, source_root)
-                proxy = scene.resolve_proxy_path(source_root)
-                media_path = proxy if (proxy is not None and proxy.exists()) else scene.resolve_source_path(source_root)
+                media_path = _resolve_preview_media(scene, source_root)
                 if not media_path.exists():
                     raise FileNotFoundError(f"Scene '{scene.id}': media not found at {media_path}")
 

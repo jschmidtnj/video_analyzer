@@ -859,3 +859,13 @@ def test_start_end_object_trajectory_and_peek_compass(tmp_path: Path) -> None:
     cli_res = runner.invoke(app, ["peek-clip", str(photo), "-o", str(cli_out), "--width", "240"])
     assert cli_res.exit_code == 0, cli_res.output
     assert cli_out.exists()
+
+    # _resolve_preview_media must auto-discover sibling LRV proxy when scene.proxy_file is omitted
+    from video_director.preview import _resolve_preview_media
+
+    insv = tmp_path / "VID_20261205_150428_00_003.insv"
+    lrv = tmp_path / "LRV_20261205_150428_11_003.lrv"
+    insv.write_bytes(b"insv")
+    lrv.write_bytes(b"lrv")
+    sc = PlannedScene(id="s", source_file=insv.name, start=0.0, end=5.0)
+    assert _resolve_preview_media(sc, tmp_path) == lrv

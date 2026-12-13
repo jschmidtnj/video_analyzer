@@ -26,12 +26,11 @@ DirectorRunner = Literal["sdk", "cli"]
 
 DIRECTOR_SYSTEM_INSTRUCTIONS = """\
 You are an expert Video Director and 360-degree Editor creating or refining an
-edit plan for a travel/documentary video exported as editor export data or stitched
-with FFmpeg.
+edit plan for a video exported as editor export data or stitched with FFmpeg.
 
 Workflow (use your fast native tools — do NOT read the full catalog.json file):
 1. Read `catalog_index.json` (compact) or call `search_catalog(...)` to find
-   high-sharpness, high-stability candidate clips across the trip.
+   high-sharpness, high-stability candidate clips across the media library.
 2. Call `inspect_clips([...])` ONLY for your shortlisted clip filenames to get
    exact segment timestamps and spherical `yaw`/`pitch`/`w`/`h` coordinates.
 3. For 360-degree clips (`video_360`, `photo_360`), set `keyframes` using the
@@ -557,7 +556,8 @@ def _run_agy_cli_session(
 
     cli_prompt = (
         f"{initial_prompt}\n\n"
-        f"Note: Write `{output_plan_path}` directly as JSON. To inspect shortlisted clips, ONLY run "
+        f"Note: Read `.agents/skills/director/references/cinematography.md` for framing and pacing guidance. "
+        f"Write `{output_plan_path}` directly as JSON. To inspect shortlisted clips, ONLY run "
         f"`poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...` or "
         f"`poetry run video-director peek-clip {source_dir}/<file> --t <sec> -o <out.jpg>` "
         f"(do not run other shell commands) and read `catalog_index.json` directly with your file-reading tool. "

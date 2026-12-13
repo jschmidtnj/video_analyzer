@@ -110,7 +110,7 @@ poetry run video-director inspect-clips runs/<project>/catalog.json VID_001.insv
 # 2. Plan the edit with the Antigravity Director Agent (defaults to `agy` CLI + Preview QA)
 poetry run video-director plan-edit <media_dir> \
   --catalog runs/<project>/catalog.json \
-  --prompt "Create a 5-minute chronological travel highlight reel" \
+  --prompt "Create a 5-minute chronological highlight reel" \
   --duration 300 --name <project> \
   -o runs/<project>/edit_plan.json
 

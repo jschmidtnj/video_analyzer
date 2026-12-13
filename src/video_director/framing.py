@@ -221,53 +221,82 @@ def synthesize_tracking_keyframes(
     return _smooth_and_rate_limit_keyframes(candidates[0][1])
 
 
+def _wrap_deg(angle: float) -> float:
+    return ((angle + 180.0) % 360.0) - 180.0
+
+
 def _smooth_and_rate_limit_keyframes(samples: list[tuple[float, float, float, float]]) -> list[CameraKeyframe]:
-    """Apply 3-point moving average, small-motion deadzone, and angular-velocity rate limiting."""
+    """Fit a jitter-free 1, 2, or 3-keyframe smooth trajectory from noisy tracking samples."""
     if not samples:
         return []
     samples = sorted(samples, key=lambda x: x[0])
-    smoothed: list[CameraKeyframe] = []
-    n = len(samples)
-    for i, (t_i, _, _, _) in enumerate(samples):
-        window = samples[max(0, i - 1) : min(n, i + 2)]
-        sin_y = sum(math.sin(math.radians(w[1])) for w in window) / len(window)
-        cos_y = sum(math.cos(math.radians(w[1])) for w in window) / len(window)
-        yaw = round(math.degrees(math.atan2(sin_y, cos_y)), 2)
-        pitch = round(sum(w[2] for w in window) / len(window), 2)
-        fov = round(sum(w[3] for w in window) / len(window), 2)
-        smoothed.append(CameraKeyframe(t=round(t_i, 2), yaw=yaw, pitch=pitch, fov=fov))
+    if len(samples) == 1:
+        t0, y0, p0, f0 = samples[0]
+        return [CameraKeyframe(t=round(t0, 2), yaw=round(_wrap_deg(y0), 2), pitch=round(p0, 2), fov=round(f0, 2))]
 
-    if len(smoothed) <= 1:
-        return smoothed
+    ts = np.array([s[0] for s in samples], dtype=np.float64)
+    yaws_u = np.rad2deg(np.unwrap(np.deg2rad([s[1] for s in samples])))
+    pitches = np.array([s[2] for s in samples], dtype=np.float64)
+    fovs = np.array([s[3] for s in samples], dtype=np.float64)
 
     # Deadzone: if total motion across the clip is small jitter, lock steady.
-    ref = smoothed[0]
-    max_dyaw = max(abs(((k.yaw - ref.yaw + 180.0) % 360.0) - 180.0) for k in smoothed[1:])
-    max_dpitch = max(abs(k.pitch - ref.pitch) for k in smoothed[1:])
-    if max_dyaw <= 8.0 and max_dpitch <= 6.0:
-        sin_y = sum(math.sin(math.radians(k.yaw)) for k in smoothed) / len(smoothed)
-        cos_y = sum(math.cos(math.radians(k.yaw)) for k in smoothed) / len(smoothed)
-        mean_yaw = round(math.degrees(math.atan2(sin_y, cos_y)), 2)
-        mean_pitch = round(sum(k.pitch for k in smoothed) / len(smoothed), 2)
-        mean_fov = round(sum(k.fov for k in smoothed) / len(smoothed), 2)
-        return [CameraKeyframe(t=0.0, yaw=mean_yaw, pitch=mean_pitch, fov=mean_fov)]
+    if float(np.ptp(yaws_u)) <= 8.0 and float(np.ptp(pitches)) <= 6.0:
+        return [
+            CameraKeyframe(
+                t=0.0,
+                yaw=round(_wrap_deg(float(np.mean(yaws_u))), 2),
+                pitch=round(float(np.mean(pitches)), 2),
+                fov=round(float(np.mean(fovs)), 2),
+            )
+        ]
 
-    # Rate-limit angular velocity so tracking glides smoothly instead of chasing box jumps.
-    max_yaw_rate = 18.0  # deg/sec
-    max_pitch_rate = 10.0  # deg/sec
-    glided: list[CameraKeyframe] = [smoothed[0]]
-    for k in smoothed[1:]:
-        prev = glided[-1]
-        dt = max(0.3, k.t - prev.t)
-        dyaw = ((k.yaw - prev.yaw + 180.0) % 360.0) - 180.0
-        clamped_dyaw = max(-max_yaw_rate * dt, min(max_yaw_rate * dt, dyaw))
-        new_yaw = round(((prev.yaw + clamped_dyaw + 180.0) % 360.0) - 180.0, 2)
-        dpitch = k.pitch - prev.pitch
-        clamped_dpitch = max(-max_pitch_rate * dt, min(max_pitch_rate * dt, dpitch))
-        new_pitch = round(max(-90.0, min(90.0, prev.pitch + clamped_dpitch)), 2)
-        glided.append(CameraKeyframe(t=k.t, yaw=new_yaw, pitch=new_pitch, fov=k.fov))
+    t_start, t_end = float(ts[0]), float(ts[-1])
+    span = max(0.5, t_end - t_start)
 
-    return glided
+    # Least-squares linear trend eliminates frame-to-frame left/right YOLO oscillation.
+    y_slope, y_int = np.polyfit(ts, yaws_u, 1)
+    p_slope, p_int = np.polyfit(ts, pitches, 1)
+    f_slope, f_int = np.polyfit(ts, fovs, 1)
+
+    # Rate-limit total pan speed so tracking glides cinematically.
+    y_slope = float(np.clip(y_slope, -14.0, 14.0))
+    p_slope = float(np.clip(p_slope, -8.0, 8.0))
+    t_mid = 0.5 * (t_start + t_end)
+    y_center = float(np.mean(yaws_u))
+    p_center = float(np.mean(pitches))
+    f_center = float(np.mean(fovs))
+
+    y0 = y_center + y_slope * (t_start - t_mid)
+    y1 = y_center + y_slope * (t_end - t_mid)
+    p0 = float(np.clip(p_center + p_slope * (t_start - t_mid), -90.0, 90.0))
+    p1 = float(np.clip(p_center + p_slope * (t_end - t_mid), -90.0, 90.0))
+    f0 = float(np.clip(f_center + f_slope * (t_start - t_mid), 30.0, 104.0))
+    f1 = float(np.clip(f_center + f_slope * (t_end - t_mid), 30.0, 104.0))
+
+    # Only add a midpoint keyframe if the subject genuinely curves (>15 deg yaw or >10 deg pitch).
+    mid_mask = (ts >= t_start + 0.3 * span) & (ts <= t_end - 0.3 * span)
+    if np.any(mid_mask):
+        mid_y = float(np.median(yaws_u[mid_mask]))
+        mid_p = float(np.median(pitches[mid_mask]))
+        mid_f = float(np.clip(float(np.median(fovs[mid_mask])), 30.0, 104.0))
+        lin_mid_y = y_center
+        lin_mid_p = p_center
+        if abs(mid_y - lin_mid_y) > 15.0 or abs(mid_p - lin_mid_p) > 10.0:
+            return [
+                CameraKeyframe(t=round(t_start, 2), yaw=round(_wrap_deg(y0), 2), pitch=round(p0, 2), fov=round(f0, 2)),
+                CameraKeyframe(
+                    t=round(t_mid, 2),
+                    yaw=round(_wrap_deg(mid_y), 2),
+                    pitch=round(float(np.clip(mid_p, -90.0, 90.0)), 2),
+                    fov=round(mid_f, 2),
+                ),
+                CameraKeyframe(t=round(t_end, 2), yaw=round(_wrap_deg(y1), 2), pitch=round(p1, 2), fov=round(f1, 2)),
+            ]
+
+    return [
+        CameraKeyframe(t=round(t_start, 2), yaw=round(_wrap_deg(y0), 2), pitch=round(p0, 2), fov=round(f0, 2)),
+        CameraKeyframe(t=round(t_end, 2), yaw=round(_wrap_deg(y1), 2), pitch=round(p1, 2), fov=round(f1, 2)),
+    ]
 
 
 def refine_tracking_keyframes_with_yolo(
@@ -356,8 +385,27 @@ def resolve_scene_keyframes(scene: PlannedScene, source_root: Path) -> PlannedSc
     return scene.model_copy(update={"keyframes": resolved})
 
 
+def _catmull_rom(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
+    u2 = u * u
+    u3 = u2 * u
+    return 0.5 * (
+        (2.0 * p1) + (-p0 + p2) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3
+    )
+
+
+def _catmull_rom(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
+    u2 = u * u
+    u3 = u2 * u
+    return 0.5 * (
+        (2.0 * p1)
+        + (-p0 + p2) * u
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3
+    )
+
+
 def interpolate_camera_pose(keyframes: list[CameraKeyframe], t: float) -> CameraKeyframe:
-    """Cosine ease-in-out interpolation across sorted CameraKeyframes with shortest-arc yaw."""
+    """Smooth interpolation across sorted CameraKeyframes (cosine for 2, Catmull-Rom for 3+)."""
     if not keyframes:
         return CameraKeyframe(t=t, yaw=0.0, pitch=0.0, fov=90.0)
     if len(keyframes) == 1 or t <= keyframes[0].t:
@@ -367,15 +415,42 @@ def interpolate_camera_pose(keyframes: list[CameraKeyframe], t: float) -> Camera
         k = keyframes[-1]
         return CameraKeyframe(t=t, yaw=k.yaw, pitch=k.pitch, fov=k.fov)
 
-    for a, b in zip(keyframes, keyframes[1:]):
+    if len(keyframes) == 2:
+        a, b = keyframes[0], keyframes[1]
+        span = b.t - a.t
+        frac = 0.0 if span <= 1e-6 else (t - a.t) / span
+        u = 0.5 - 0.5 * math.cos(math.pi * frac)
+        dyaw = _wrap_deg(b.yaw - a.yaw)
+        yaw = _wrap_deg(a.yaw + u * dyaw)
+        pitch = max(-90.0, min(90.0, a.pitch + u * (b.pitch - a.pitch)))
+        fov = max(30.0, min(130.0, a.fov + u * (b.fov - a.fov)))
+        return CameraKeyframe(t=t, yaw=yaw, pitch=pitch, fov=fov)
+
+    # Unwrap yaw continuously so Catmull-Rom spline glides without stop-and-go at intermediate points.
+    yaws_u = list(np.rad2deg(np.unwrap(np.deg2rad([k.yaw for k in keyframes]))))
+    n = len(keyframes)
+    for i in range(n - 1):
+        a, b = keyframes[i], keyframes[i + 1]
         if a.t <= t <= b.t:
             span = b.t - a.t
-            frac = 0.0 if span <= 1e-6 else (t - a.t) / span
-            u = 0.5 - 0.5 * math.cos(math.pi * frac)
-            dyaw = ((b.yaw - a.yaw + 180.0) % 360.0) - 180.0
-            yaw = ((a.yaw + u * dyaw + 180.0) % 360.0) - 180.0
-            pitch = max(-90.0, min(90.0, a.pitch + u * (b.pitch - a.pitch)))
-            fov = max(30.0, min(130.0, a.fov + u * (b.fov - a.fov)))
+            u = 0.0 if span <= 1e-6 else (t - a.t) / span
+            i0 = max(0, i - 1)
+            i3 = min(n - 1, i + 2)
+            yaw = _wrap_deg(_catmull_rom(yaws_u[i0], yaws_u[i], yaws_u[i + 1], yaws_u[i3], u))
+            pitch = max(
+                -90.0,
+                min(
+                    90.0,
+                    _catmull_rom(keyframes[i0].pitch, a.pitch, b.pitch, keyframes[i3].pitch, u),
+                ),
+            )
+            fov = max(
+                30.0,
+                min(
+                    130.0,
+                    _catmull_rom(keyframes[i0].fov, a.fov, b.fov, keyframes[i3].fov, u),
+                ),
+            )
             return CameraKeyframe(t=t, yaw=yaw, pitch=pitch, fov=fov)
 
     k = keyframes[-1]

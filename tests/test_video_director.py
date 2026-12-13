@@ -299,7 +299,7 @@ def test_headroom_bias_and_auto_tracking_keyframes(tmp_path: Path) -> None:
         track_object="person",
     )
     kfs = synthesize_tracking_keyframes(scene, tmp_path)
-    assert len(kfs) == 3
+    assert len(kfs) == 2
     assert kfs[0].yaw < kfs[-1].yaw
     assert kfs[0].pitch > -12.0  # headroom bias applied
 
@@ -869,3 +869,23 @@ def test_start_end_object_trajectory_and_peek_compass(tmp_path: Path) -> None:
     lrv.write_bytes(b"lrv")
     sc = PlannedScene(id="s", source_file=insv.name, start=0.0, end=5.0)
     assert _resolve_preview_media(sc, tmp_path) == lrv
+
+
+def test_smooth_tracking_eliminates_oscillation_and_catmull_rom() -> None:
+    from video_director.framing import _smooth_and_rate_limit_keyframes
+
+    # 21 oscillating 3-fps samples drifting from yaw=0 -> 30 with +/-5 deg jitter
+    noisy = [(i * 0.33, i * 1.5 + (5.0 if i % 2 == 0 else -5.0), -4.0, 95.0) for i in range(21)]
+    fitted = _smooth_and_rate_limit_keyframes(noisy)
+    assert len(fitted) == 2
+    assert fitted[0].yaw < fitted[1].yaw
+
+    # 3-keyframe Catmull-Rom interpolation passes cleanly through midpoint without wrap glitches
+    kfs = [
+        CameraKeyframe(t=0.0, yaw=170.0, pitch=0.0, fov=90.0),
+        CameraKeyframe(t=3.0, yaw=-175.0, pitch=5.0, fov=95.0),
+        CameraKeyframe(t=6.0, yaw=-160.0, pitch=0.0, fov=90.0),
+    ]
+    mid = interpolate_camera_pose(kfs, 3.0)
+    assert abs(mid.yaw - (-175.0)) < 0.01
+    assert abs(mid.pitch - 5.0) < 0.01

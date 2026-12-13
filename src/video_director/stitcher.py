@@ -25,7 +25,7 @@ class Insta360RsStitcher:
     """Wrapper around `insta360-rs export-video` with interval trimming & caching."""
 
     binary: str = "insta360-rs"
-    stabilization: str = "direction-lock"
+    stabilization: str = "flow-state"
     rolling_shutter: str = "auto"
     stitching_optimization: str = "optical-flow"
     backend: str = "auto"

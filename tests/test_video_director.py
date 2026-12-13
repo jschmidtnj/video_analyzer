@@ -575,9 +575,9 @@ def test_v360_explicit_vfov_and_high_quality_defaults(tmp_path: Path) -> None:
     vf = build_ffmpeg_v360_filter(CameraKeyframe(t=0.0, yaw=10.0, pitch=-5.0, fov=104.0), 1920, 1080)
     assert "h_fov=104.00:v_fov=71.51:" in vf
 
-    # Highest-quality export defaults
+    # Highest-quality export defaults (flow-state keeps yaw aligned 1:1 with .lrv previews)
     st = Insta360RsStitcher()
-    assert st.stabilization == "direction-lock"
+    assert st.stabilization == "flow-state"
     assert st.stitching_optimization == "optical-flow"
     assert st.width is None
 

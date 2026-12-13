@@ -120,7 +120,7 @@ poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<pr
 poetry run video-director refine-edit runs/<project>/edit_plan.json \
   --catalog runs/<project>/catalog.json --feedback "Tighten pacing on chapter 2"
 
-# 4. Final GPU-accelerated export (direction-lock + optical-flow + FFmpeg v360 + VideoToolbox)
+# 4. Final GPU-accelerated export (flow-state + optical-flow + FFmpeg v360 + VideoToolbox)
 # Defaults to 1080p highest quality; supports --resolution 720p|1080p|1440p|4k and --stitch
 poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
 ```

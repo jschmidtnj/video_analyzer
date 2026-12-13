@@ -216,14 +216,7 @@ def cmd_refine_edit(
     )
 
 
-@app.command("validate-plan")
-def cmd_validate_plan(
-    plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
-    check_files: bool = typer.Option(True, "--check-files/--no-check-files", help="Verify source files exist on disk."),
-) -> None:
-    """Validate an edit_plan.json against the EditPlan Pydantic schema."""
-    plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
-
+def _print_plan_table(plan: EditPlan) -> None:
     table = Table(title=f"Edit Plan: {plan.project_name} ({plan.aspect_ratio}, {plan.total_duration:.1f}s)")
     table.add_column("#", justify="right")
     table.add_column("ID", style="cyan")
@@ -240,6 +233,226 @@ def cmd_validate_plan(
         table.add_row(str(i), sc.id, sc.source_file, trim, f"{sc.duration:.1f}s", angle, sc.title or "—")
 
     console.print(table)
+
+
+def _parse_chat_export_args(raw_args: str, aspect_ratio: str) -> tuple[str, int | None, tuple[int, int] | None]:
+    """Parse `/export [fast|low|high|full] [720p|1080p|1440p|4k]` -> (seam_opt, stitch_width, res_override)."""
+    from video_director.schemas import resolve_resolution
+
+    tokens = raw_args.strip().lower().split()
+    fidelity = "fast"
+    res_override: tuple[int, int] | None = None
+
+    for tok in tokens:
+        if tok in ("fast", "low"):
+            fidelity = "fast"
+        elif tok in ("high", "full"):
+            fidelity = "high"
+        elif tok in ("720p", "1080p", "1440p", "4k"):
+            res_override = resolve_resolution(aspect_ratio, tok)  # type: ignore[arg-type]
+        else:
+            raise ValueError(f"Unknown export option '{tok}'. Use: /export [fast|high] [720p|1080p|1440p|4k]")
+
+    if fidelity == "high":
+        return "optical-flow", None, res_override
+    return "dynamic", 5760, res_override
+
+
+@app.command("chat")
+def cmd_chat(
+    media_dir: Path = typer.Argument(
+        ..., exists=True, file_okay=False, help="Folder containing raw media and *_analysis.json files."
+    ),
+    project_name: str = typer.Option(
+        "video_recap", "--name", "-n", help="Project name (outputs live under runs/<name>/ by default)."
+    ),
+    catalog_path: Path | None = typer.Option(
+        None, "--catalog", "-c", help="Path to catalog.json (auto-built under runs/<name>/ if omitted)."
+    ),
+    plan_path: Path | None = typer.Option(
+        None, "--plan", "-p", help="Path to edit_plan.json (defaults to runs/<name>/edit_plan.json)."
+    ),
+    duration: int = typer.Option(
+        180, "--duration", "-d", min=5, help="Target total duration in seconds for a new plan."
+    ),
+    aspect_ratio: str = typer.Option("16:9", "--aspect-ratio", "-a", help="Target aspect ratio: 16:9, 9:16, or 1:1."),
+    model: str = typer.Option(DEFAULT_DIRECTOR_MODEL, "--model", help="Director model name."),
+    thinking_level: str = typer.Option(
+        DEFAULT_THINKING_LEVEL, "--thinking-level", help="Thinking level (minimal, low, medium, high, xhigh)."
+    ),
+    runner: str = typer.Option(
+        "cli", "--runner", help="Agent runner: 'cli' (Antigravity CLI via subscription, default) or 'sdk'."
+    ),
+    workers: int = typer.Option(3, "--workers", "-j", min=1, max=8, help="Concurrent clip export workers."),
+) -> None:
+    """Interactive terminal Director loop: plan/refine, preview rough cuts, and export fast or full fidelity."""
+    load_dotenv()
+    if aspect_ratio not in ("16:9", "9:16", "1:1"):
+        raise typer.BadParameter("aspect_ratio must be one of: 16:9, 9:16, 1:1")
+    if runner not in ("sdk", "cli"):
+        raise typer.BadParameter("runner must be one of: sdk, cli")
+
+    run_dir = Path("runs") / project_name
+    cat_file = catalog_path or (run_dir / "catalog.json")
+    index_file = cat_file.with_name(f"{cat_file.stem}_index.json")
+    plan_file = plan_path or (run_dir / "edit_plan.json")
+    previews_dir = plan_file.parent / "previews"
+    exports_dir = plan_file.parent / "exports"
+
+    if not cat_file.exists():
+        console.print(f"Building catalog from [cyan]{media_dir}[/cyan] -> [cyan]{cat_file}[/cyan]...")
+        catalog = build_catalog(media_dir)
+        cat_file.parent.mkdir(parents=True, exist_ok=True)
+        cat_file.write_text(catalog.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+        index_file.write_text(
+            build_catalog_index(catalog).model_dump_json(indent=2, exclude_none=True), encoding="utf-8"
+        )
+        console.print(f"Indexed [bold]{len(catalog.clips)}[/bold] clips ({catalog.total_duration_sec:.1f}s).")
+    elif not index_file.exists():
+        loaded_cat = MediaCatalog.model_validate_json(cat_file.read_text(encoding="utf-8"))
+        index_file.write_text(
+            build_catalog_index(loaded_cat).model_dump_json(indent=2, exclude_none=True), encoding="utf-8"
+        )
+
+    from video_director.director import run_director_agent, run_refine_agent
+
+    def _print_help() -> None:
+        console.print(
+            "\n[bold]Commands:[/bold]\n"
+            "  [cyan]<feedback>[/cyan]                 Send natural-language edits to the Director Agent\n"
+            "  [cyan]/preview[/cyan]                   Render contact sheets + fast 480p rough_cut.mp4\n"
+            "  [cyan]/scenes[/cyan]                    Show the current edit plan scene table\n"
+            "  [cyan]/export fast [res][/cyan]         Export & stitch (5760 + dynamic seam; res: 720p|1080p|1440p|4k)\n"
+            "  [cyan]/export high [res][/cyan]         Export & stitch full fidelity (native 8K + optical-flow)\n"
+            "  [cyan]/help[/cyan]                      Show this command list\n"
+            "  [cyan]/quit[/cyan]                      Exit interactive Director session\n"
+        )
+
+    console.print(f"\n[bold green]Interactive Video Director[/bold green] — project [bold]{project_name}[/bold]")
+    console.print(f"  Plan:     [cyan]{plan_file}[/cyan]")
+    console.print(f"  Previews: [cyan]{previews_dir}[/cyan]")
+    console.print(f"  Exports:  [cyan]{exports_dir}[/cyan]")
+    _print_help()
+
+    if plan_file.exists():
+        plan = EditPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
+        console.print(f"Loaded existing plan: [bold]{len(plan.scenes)}[/bold] scenes ({plan.total_duration:.1f}s).")
+    else:
+        try:
+            brief = input("Initial brief> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\nExiting.")
+            return
+        if not brief or brief.lower() in ("/quit", "/exit"):
+            console.print("Exiting.")
+            return
+        plan = run_director_agent(
+            catalog_path=cat_file,
+            catalog_index_path=index_file,
+            output_plan_path=plan_file,
+            creative_prompt=brief,
+            target_duration_sec=duration,
+            aspect_ratio=aspect_ratio,  # type: ignore[arg-type]
+            project_name=project_name,
+            model=model,
+            thinking_level=thinking_level,
+            runner=runner,  # type: ignore[arg-type]
+            previews_dir=previews_dir,
+            enable_preview_qa=True,
+        )
+        console.print(
+            f"\n[bold green]Initial plan ready:[/bold green] {plan_file} "
+            f"({len(plan.scenes)} scenes, {plan.total_duration:.1f}s). Type [cyan]/preview[/cyan] to render rough_cut.mp4."
+        )
+
+    while True:
+        try:
+            user_input = input("\nDirector> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\nExiting interactive Director.")
+            break
+
+        if not user_input:
+            continue
+        low = user_input.lower()
+        if low in ("/quit", "/exit", "quit", "exit"):
+            console.print("Goodbye!")
+            break
+        if low in ("/help", "help"):
+            _print_help()
+            continue
+        if low in ("/scenes", "/plan"):
+            plan = EditPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
+            _print_plan_table(plan)
+            continue
+        if low in ("/preview", "/rough"):
+            from video_director.preview import render_previews, render_proxy_rough_cut
+
+            plan = EditPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
+            files = render_previews(plan, output_dir=previews_dir)
+            rough_path = previews_dir / "rough_cut.mp4"
+            render_proxy_rough_cut(plan, output_path=rough_path)
+            console.print(f"[bold green]Rough cut ready:[/bold green] {rough_path}")
+            console.print(f"  Contact sheets ({len(files)} files): {previews_dir}")
+            continue
+        if low.startswith("/export"):
+            from video_director.exporter import export_editor_bundle
+            from video_director.stitcher import Insta360RsStitcher
+
+            plan = EditPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
+            rest = user_input[len("/export") :].strip()
+            try:
+                seam_opt, stitch_w, res_override = _parse_chat_export_args(rest, plan.aspect_ratio)
+            except ValueError as exc:
+                console.print(f"[bold red]{exc}[/bold red]")
+                continue
+            mode_desc = (
+                f"full fidelity (native + {seam_opt})" if stitch_w is None else f"fast ({stitch_w} + {seam_opt})"
+            )
+            console.print(
+                f"Exporting [bold]{len(plan.scenes)}[/bold] clips in {mode_desc} -> [cyan]{exports_dir}[/cyan]..."
+            )
+            res = export_editor_bundle(
+                plan=plan,
+                output_dir=exports_dir,
+                stitcher=Insta360RsStitcher(stitching_optimization=seam_opt, width=stitch_w),
+                stitch_final=True,
+                skip_existing=False,
+                workers=workers,
+                resolution_override=res_override,
+            )
+            console.print(f"[bold green]Export complete:[/bold green] {res.stitched_path or exports_dir}")
+            console.print(f"  Manifest:   [cyan]{res.manifest_path}[/cyan]")
+            console.print(f"  Storyboard: [cyan]{res.storyboard_path}[/cyan]")
+            continue
+
+        # Natural-language edit feedback -> refine the plan with the Director Agent
+        plan = run_refine_agent(
+            plan_path=plan_file,
+            catalog_path=cat_file,
+            feedback=user_input,
+            output_plan_path=plan_file,
+            model=model,
+            thinking_level=thinking_level,
+            runner=runner,  # type: ignore[arg-type]
+            previews_dir=previews_dir,
+            enable_preview_qa=True,
+        )
+        console.print(
+            f"\n[bold green]Updated plan:[/bold green] {plan_file} "
+            f"({len(plan.scenes)} scenes, {plan.total_duration:.1f}s). "
+            "Type [cyan]/preview[/cyan] to update rough_cut.mp4 or [cyan]/export fast[/cyan] / [cyan]/export high[/cyan]."
+        )
+
+
+@app.command("validate-plan")
+def cmd_validate_plan(
+    plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
+    check_files: bool = typer.Option(True, "--check-files/--no-check-files", help="Verify source files exist on disk."),
+) -> None:
+    """Validate an edit_plan.json against the EditPlan Pydantic schema."""
+    plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    _print_plan_table(plan)
 
     if check_files:
         missing = plan.validate_files_exist()

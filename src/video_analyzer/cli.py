@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -23,6 +24,26 @@ app = typer.Typer(
     add_completion=False,
 )
 console = Console()
+
+
+def _fmt_duration(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
+    if h:
+        return f"{h}h{m:02d}m{s:02d}s"
+    if m:
+        return f"{m}m{s:02d}s"
+    return f"{s}s"
+
+
+def _eta_suffix(done: int, total: int, elapsed: float) -> str:
+    remaining = total - done
+    if remaining <= 0:
+        return f"elapsed {_fmt_duration(elapsed)} | ETA 0s"
+    if done <= 0:
+        return f"elapsed {_fmt_duration(elapsed)} | ETA ?"
+    return f"elapsed {_fmt_duration(elapsed)} | ETA ~{_fmt_duration((elapsed / done) * remaining)}"
 
 
 def _write_analysis_preserving_hints(out_path: Path, result: MediaAnalysis) -> None:
@@ -236,6 +257,7 @@ def run(
             return
 
         prepared_items: list[PreparedBatchItem] = []
+        t_prep_start = time.monotonic()
         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False, encoding="utf-8") as tmp:
             jsonl_path = Path(tmp.name)
             if workers <= 1 or len(to_process) == 1:
@@ -244,6 +266,10 @@ def run(
                         f"[{idx}/{len(to_process)}] Preparing local signals for [bold]{item.source_path.name}[/bold] ({item.media_type})..."
                     )
                     prepared_items.append(pipeline.prepare_batch_item(item, out_file, tmp))
+                    eta_str = _eta_suffix(idx, len(to_process), time.monotonic() - t_prep_start)
+                    console.print(
+                        f"  [{idx}/{len(to_process)} | {eta_str}] Prepared [bold]{item.source_path.name}[/bold]"
+                    )
             else:
                 console.print(
                     f"Preparing local signals for {len(to_process)} file(s) using {workers} parallel workers..."
@@ -260,8 +286,9 @@ def run(
                             tmp.write(json.dumps(entry) + "\n")
                         prepared_items.append(prepared)
                         done_count += 1
+                        eta_str = _eta_suffix(done_count, len(to_process), time.monotonic() - t_prep_start)
                         console.print(
-                            f"  [{done_count}/{len(to_process)}] Prepared [bold]{item.source_path.name}[/bold] ({len(entries)} req)"
+                            f"  [{done_count}/{len(to_process)} | {eta_str}] Prepared [bold]{item.source_path.name}[/bold] ({len(entries)} req)"
                         )
 
         try:
@@ -297,6 +324,7 @@ def run(
         return
 
     analyzed_count = 0
+    t_run_start = time.monotonic()
     for idx, item in enumerate(items, start=1):
         out_file = output_path_for(item.source_path, output_dir)
         if out_file.exists() and not overwrite:
@@ -318,7 +346,8 @@ def run(
                 f" [dim]({u.input_tokens:,} in / {u.output_tokens:,} out"
                 f" + {u.thought_tokens:,} thought{seg_part}{cost_part})[/dim]"
             )
-        console.print(f"  -> Wrote [green]{out_file}[/green]{usage_str}")
+        eta_str = _eta_suffix(analyzed_count, len(items) - (idx - analyzed_count), time.monotonic() - t_run_start)
+        console.print(f"  -> Wrote [green]{out_file}[/green]{usage_str} [dim][{eta_str}][/dim]")
 
     if pipeline.gemini is not None and analyzed_count > 0:
         tot = pipeline.gemini.total_usage

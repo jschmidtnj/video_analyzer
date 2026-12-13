@@ -696,3 +696,41 @@ def test_director_cli_smoke_and_validation(tmp_path: Path) -> None:
     )
     assert bad_res.exit_code == 2
     assert "Unsupported resolution preset" in bad_res.output
+
+
+def test_chat_command_help_and_export_parser(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from video_director.cli import _parse_chat_export_args, app
+
+    assert _parse_chat_export_args("", "16:9") == ("dynamic", 5760, None)
+    assert _parse_chat_export_args("fast", "16:9") == ("dynamic", 5760, None)
+    assert _parse_chat_export_args("low 1440p", "16:9") == ("dynamic", 5760, (2560, 1440))
+    assert _parse_chat_export_args("high", "16:9") == ("optical-flow", None, None)
+    assert _parse_chat_export_args("full 4k", "9:16") == ("optical-flow", None, (2160, 3840))
+    with pytest.raises(ValueError, match="Unknown export option"):
+        _parse_chat_export_args("ultra", "16:9")
+
+    # Smoke test interactive loop: load existing plan, run /scenes, then /quit
+    media = tmp_path / "VID_CHAT.insv"
+    media.write_bytes(b"stub")
+    cat_file = tmp_path / "catalog.json"
+    cat_file.write_text(build_catalog(tmp_path).model_dump_json(indent=2), encoding="utf-8")
+    plan_file = tmp_path / "edit_plan.json"
+    plan_file.write_text(
+        EditPlan(
+            project_name="chat_test",
+            source_dir=str(tmp_path),
+            scenes=[PlannedScene(id="intro", source_file="VID_CHAT.insv", start=0.0, end=5.0)],
+        ).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        ["chat", str(tmp_path), "--name", "chat_test", "--catalog", str(cat_file), "--plan", str(plan_file)],
+        input="/scenes\n/quit\n",
+    )
+    assert res.exit_code == 0, res.output
+    assert "intro" in res.output
+    assert "Goodbye!" in res.output

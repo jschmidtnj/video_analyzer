@@ -123,6 +123,9 @@ poetry run video-director refine-edit runs/<project>/edit_plan.json \
 # 4. Final GPU-accelerated export (flow-state + optical-flow + FFmpeg v360 + VideoToolbox)
 # Defaults to 1080p highest quality; supports --resolution 720p|1080p|1440p|4k and --stitch
 poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
+
+# Or run the interactive human-in-the-loop terminal chat (plan/refine, /preview, /export fast|high)
+poetry run video-director chat <media_dir> --name <project>
 ```
 
 The export folder contains numbered `.mp4` clips, `manifest.json`, `storyboard.md` (editor export data), and (with `--stitch`) `<project>_stitched.mp4`.

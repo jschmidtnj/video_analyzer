@@ -7,6 +7,7 @@ import math
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import av
@@ -244,10 +245,29 @@ def render_proxy_rough_cut(
             str(output_path),
         ]
 
+    def _fmt_dur(sec: float) -> str:
+        s = max(0, int(round(sec)))
+        m, s = divmod(s, 60)
+        h, m = divmod(m, 60)
+        if h:
+            return f"{h}h{m:02d}m{s:02d}s"
+        if m:
+            return f"{m}m{s:02d}s"
+        return f"{s}s"
+
     def _run(codec: str) -> tuple[int, list[str], str]:
         cmd = _pipe_cmd(codec)
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         assert proc.stdin is not None
+        total = len(plan.scenes)
+        t_start = time.monotonic()
+
+        def _log_scene(idx: int, scene_id: str) -> None:
+            elapsed = time.monotonic() - t_start
+            rem = total - idx
+            eta = "ETA 0s" if rem <= 0 else f"ETA ~{_fmt_dur((elapsed / idx) * rem)}"
+            print(f"[rough-cut {idx:02d}/{total} | elapsed {_fmt_dur(elapsed)} | {eta}] {scene_id}", flush=True)
+
         try:
             for idx, raw_scene in enumerate(plan.scenes, start=1):
                 scene = resolve_scene_keyframes(raw_scene, source_root)
@@ -284,6 +304,7 @@ def render_proxy_rough_cut(
                     raw_bytes = rendered.tobytes()
                     for _ in range(n_frames):
                         proc.stdin.write(raw_bytes)
+                    _log_scene(idx, scene.id)
                     continue
 
                 with av.open(str(media_path)) as container:
@@ -333,6 +354,7 @@ def render_proxy_rough_cut(
                         proc.stdin.write(rendered.tobytes())
                         emitted += 1
                         next_target_t += step
+                _log_scene(idx, scene.id)
         finally:
             proc.stdin.close()
         err = (proc.stderr.read() or b"").decode("utf-8", errors="replace") if proc.stderr else ""

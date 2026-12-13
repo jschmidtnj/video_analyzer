@@ -586,13 +586,14 @@ class Insta360RsStitcher:
         start: Optional[float] = None,
         duration: Optional[float] = None,
         dry_run: bool = False,
-    ) -> tuple[Path, Optional[list[str]]]:
-        """Return path to a stitched equirectangular MP4, running `insta360-rs` if not cached."""
+    ) -> tuple[Path, Optional[list[str]], bool]:
+        """Return (stitched_path, cmd, fell_back_to_unstabilized)."""
         cache_dir.mkdir(parents=True, exist_ok=True)
         suffix = f"_{start:.2f}_{duration:.2f}" if (start is not None and duration is not None) else ""
         cached = cache_dir / f"{source_insv.stem}{suffix}_equirect.mp4"
+        fallback_marker = Path(f"{cached}.unstabilized")
         if cached.exists():
-            return cached, None
+            return cached, None, fallback_marker.exists()
         # Clean up any stale partial file from an interrupted insta360-rs run (avoids os error 17)
         if not dry_run:
             Path(f"{cached}.insta360-rs-part").unlink(missing_ok=True)
@@ -613,7 +614,7 @@ class Insta360RsStitcher:
             binary_path=resolved or self.binary,
         )
         if dry_run:
-            return cached, cmd
+            return cached, cmd, False
 
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
@@ -634,11 +635,12 @@ class Insta360RsStitcher:
                     rolling_shutter="off",
                 )
                 subprocess.run(fallback_cmd, check=True)
-                return cached, fallback_cmd
+                fallback_marker.write_text("1", encoding="utf-8")
+                return cached, fallback_cmd, True
             raise subprocess.CalledProcessError(
                 proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr
             )
-        return cached, cmd
+        return cached, cmd, False
 
 
 def build_ffmpeg_v360_filter(
@@ -663,6 +665,7 @@ def build_ffmpeg_clip_command(
     ffmpeg_bin: str = "ffmpeg",
     pre_trimmed: bool = False,
     video_codec: str = "libx264",
+    rotate_180: bool = False,
 ) -> list[str]:
     """Build an FFmpeg command to export a Google Vids-ready H.264/AAC MP4 clip."""
     width, height = resolution
@@ -675,6 +678,8 @@ def build_ffmpeg_clip_command(
 
     if scene.media_type == "video_360":
         vf = build_ffmpeg_v360_filter(kf, width, height)
+        if rotate_180:
+            vf = f"hflip,vflip,{vf}"
         cmd = [ffmpeg_bin, "-y"]
         if not pre_trimmed:
             cmd.extend(["-ss", f"{scene.start:.3f}", "-to", f"{scene.end:.3f}"])
@@ -775,6 +780,7 @@ def _export_animated_360_clip(
     ffmpeg_bin: str,
     video_codec: str = "h264_videotoolbox",
     pre_trimmed: bool = True,
+    rotate_180: bool = False,
 ) -> list[str]:
     """Render smooth animated yaw/pitch/fov keyframe pans from an equirectangular MP4."""
     width, height = resolution
@@ -852,6 +858,8 @@ def _export_animated_360_clip(
                         rel_t = ft - base_t
                     pose = interpolate_camera_pose(scene.keyframes, rel_t)
                     src_bgr = frame.to_ndarray(format="bgr24")
+                    if rotate_180:
+                        src_bgr = cv2.rotate(src_bgr, cv2.ROTATE_180)
                     out_bgr = project_equirect_fast(
                         src_bgr,
                         yaw_deg=pose.yaw,
@@ -931,6 +939,22 @@ class ExportResult:
     stitched_path: Optional[Path] = None
 
 
+def _probe_video_duration(video_path: Path, fallback: float) -> float:
+    """Return actual video stream duration in seconds via PyAV, or *fallback* if unreadable."""
+    if not video_path.exists():
+        return fallback
+    try:
+        with av.open(str(video_path)) as container:
+            vstream = container.streams.video[0]
+            if vstream.duration is not None and vstream.time_base is not None:
+                return max(0.1, float(vstream.duration * vstream.time_base))
+            if container.duration is not None:
+                return max(0.1, float(container.duration) / av.time_base)
+    except Exception:
+        pass
+    return fallback
+
+
 def build_ffmpeg_xfade_command(
     clip_paths: list[Path],
     scenes: list[PlannedScene],
@@ -938,22 +962,25 @@ def build_ffmpeg_xfade_command(
     ffmpeg_bin: str = "ffmpeg",
     video_codec: str = "h264_videotoolbox",
     transition_sec: float = 0.5,
+    fps: float = 30.0,
 ) -> list[str]:
-    """Build an FFmpeg xfade + acrossfade filtergraph command for smooth transitions."""
+    """Build an FFmpeg xfade + acrossfade filtergraph command using exact probed clip durations."""
     cmd = [ffmpeg_bin, "-y"]
     for p in clip_paths:
         cmd.extend(["-i", str(p)])
 
+    actual_durs = [_probe_video_duration(p, sc.duration) for p, sc in zip(clip_paths, scenes)]
+
     v_filters: list[str] = []
     a_filters: list[str] = []
-    # Normalize timebase/pts per clip so xfade never drifts
+    # Normalize fps, pixel format, and timebase/pts per clip so xfade never stalls or drifts
     for i in range(len(clip_paths)):
-        v_filters.append(f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS[v{i}]")
-        a_filters.append(f"[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
+        v_filters.append(f"[{i}:v]fps={fps:.3f},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v{i}]")
+        a_filters.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
 
     cur_v = "v0"
     cur_a = "a0"
-    running_dur = scenes[0].duration
+    running_dur = actual_durs[0]
     for i in range(1, len(clip_paths)):
         t_mode = scenes[i].transition
         if t_mode == "cut":
@@ -961,15 +988,16 @@ def build_ffmpeg_xfade_command(
             dur = 0.04
         else:
             xfade_name = "fadeblack" if t_mode == "fade_black" else "fade"
-            dur = min(transition_sec, max(0.1, scenes[i - 1].duration * 0.25), max(0.1, scenes[i].duration * 0.25))
-        offset = max(0.0, running_dur - dur)
+            dur = min(transition_sec, max(0.1, actual_durs[i - 1] * 0.25), max(0.1, actual_durs[i] * 0.25))
+        # Ensure offset is strictly within running_dur so xfade always fires cleanly
+        offset = max(0.0, running_dur - dur - 0.02)
         next_v = f"xv{i}"
         next_a = f"xa{i}"
         v_filters.append(f"[{cur_v}][v{i}]xfade=transition={xfade_name}:duration={dur:.3f}:offset={offset:.3f}[{next_v}]")
         a_filters.append(f"[{cur_a}][a{i}]acrossfade=d={dur:.3f}[{next_a}]")
         cur_v = next_v
         cur_a = next_a
-        running_dur = offset + scenes[i].duration
+        running_dur = offset + actual_durs[i]
 
     a_filters.append(f"[{cur_a}]loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
     filter_complex = ";".join(v_filters + a_filters)
@@ -1084,9 +1112,10 @@ def export_google_vids_bundle(
 
         ffmpeg_input = src
         pre_trimmed = False
+        rotate_180 = False
         effective_scene = scene
         if scene.media_type == "video_360" and src.suffix.lower() == ".insv":
-            stitched_path, stitch_cmd = stitcher.ensure_stitched(
+            stitched_path, stitch_cmd, used_fallback = stitcher.ensure_stitched(
                 src,
                 stitch_cache,
                 start=scene.start,
@@ -1097,6 +1126,7 @@ def export_google_vids_bundle(
                 scene_cmds.append(stitch_cmd)
             ffmpeg_input = stitched_path
             pre_trimmed = True
+            rotate_180 = used_fallback
         elif scene.media_type == "photo_360" and not dry_run:
             kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
             frame = _load_photo_bgr(src)
@@ -1122,6 +1152,7 @@ def export_google_vids_bundle(
                 ffmpeg_bin=ffmpeg_exe,
                 video_codec=video_codec,
                 pre_trimmed=pre_trimmed,
+                rotate_180=rotate_180,
             )
             scene_cmds.append(anim_cmd)
         else:
@@ -1134,6 +1165,7 @@ def export_google_vids_bundle(
                 ffmpeg_bin=ffmpeg_exe,
                 pre_trimmed=pre_trimmed,
                 video_codec=video_codec,
+                rotate_180=rotate_180,
             )
             scene_cmds.append(ff_cmd)
             if not dry_run:
@@ -1148,6 +1180,7 @@ def export_google_vids_bundle(
                         ffmpeg_bin=ffmpeg_exe,
                         pre_trimmed=pre_trimmed,
                         video_codec="libx264",
+                        rotate_180=rotate_180,
                     )
                     scene_cmds[-1] = ff_cmd
                     subprocess.run(ff_cmd, check=True)

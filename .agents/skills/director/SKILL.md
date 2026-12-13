@@ -33,16 +33,13 @@ Use this workflow when the user wants to plan, refine, preview, or export a vide
    poetry run video-director validate-plan runs/<project>/edit_plan.json
    poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<project>/previews/ --video
    ```
-   Open the paginated contact sheets (`runs/<project>/previews/contact_sheet*.jpg`, 12 tiles per page; `[PAN]` tiles show Start → End) or watch `runs/<project>/previews/rough_cut.mp4`, and refine if needed:
+   Open the paginated contact sheets (`runs/<project>/previews/contact_sheet*.jpg`, 12 tiles per page; `[PAN]` tiles show Start → End) or watch `runs/<project>/previews/rough_cut.mp4`, checking for cropped faces, awkward horizons, or repetitive shots. Refine if needed:
    ```bash
    poetry run video-director refine-edit runs/<project>/edit_plan.json \
      --catalog runs/<project>/catalog.json --feedback "<changes>"
    ```
-   - No cropped faces or awkward horizons.
-   - Good visual variety across scenes.
-   - Adjust `yaw`, `pitch`, `fov`, or trim windows in `edit_plan.json` if anything looks off.
 5. **Final GPU-accelerated export (only after plan/previews look good)**:
    ```bash
    poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
    ```
-   Produces numbered Google Vids-ready `.mp4` clips, `manifest.json`, `google_vids_storyboard.md`, and a stitched `<project>_stitched.mp4` (with `xfade`/`acrossfade` + loudness normalization). Defaults to `--stitch-width 5760` (~2× faster than 8K while oversampled for 1080p) and `--skip-existing` for instant resumable re-runs after tweaking a few scenes.
+   Produces numbered Google Vids-ready `.mp4` clips, `manifest.json`, `google_vids_storyboard.md`, and a stitched `<project>_stitched.mp4` (with exact probed-duration `xfade`/`acrossfade` + loudness normalization). Defaults to `--workers 3`, `--stitch-width 5760`, `--stitching-optimization off`, `--skip-existing` (for instant resumable re-runs), and automatic stabilization fallback if a clip cannot initialize gravity. Verify the final stitched MP4 with `ffprobe` (duration + video stream `nb_frames`) when done.

@@ -530,3 +530,32 @@ def test_cli_resume_batch_writes_outputs_and_cleans_checkpoint(tmp_path: Path, m
     assert written["file"] == "flower.jpg"
     assert written["captured_at"] == "2026-12-06T12:00:00"
     assert written["activity"] == "nature photography"
+
+
+def test_write_analysis_preserves_existing_export_hints(tmp_path: Path):
+    from video_analyzer.cli import _write_analysis_preserving_hints
+
+    out_file = tmp_path / "VID_041_analysis.json"
+    out_file.write_text(
+        json.dumps(
+            {
+                "file": "VID_041.insv",
+                "type": "video_360",
+                "resolution": [1664, 832],
+                "summary": "Old summary.",
+                "export_hints": {"stabilization": "off", "rotate_180": True, "reason": "Gyro drift"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    fresh = MediaAnalysis(
+        file="VID_041.insv",
+        type="video_360",
+        resolution=[1664, 832],
+        summary="Fresh summary with prominence and clean_range.",
+    )
+    _write_analysis_preserving_hints(out_file, fresh)
+    written = json.loads(out_file.read_text(encoding="utf-8"))
+    assert written["summary"] == "Fresh summary with prominence and clean_range."
+    assert written["export_hints"]["stabilization"] == "off"
+    assert written["export_hints"]["rotate_180"] is True

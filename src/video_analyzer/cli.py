@@ -14,6 +14,7 @@ from rich.table import Table
 
 from video_analyzer.media import discover_media
 from video_analyzer.pipeline import BatchJobState, MediaAnalyzerPipeline, PipelineConfig, PreparedBatchItem
+from video_analyzer.schemas import ExportHints, MediaAnalysis
 from video_analyzer.vlm import GeminiAnalyzer
 
 app = typer.Typer(
@@ -22,6 +23,19 @@ app = typer.Typer(
     add_completion=False,
 )
 console = Console()
+
+
+def _write_analysis_preserving_hints(out_path: Path, result: MediaAnalysis) -> None:
+    """Write *result* to *out_path*, preserving any existing top-level `export_hints`."""
+    if result.export_hints is None and out_path.exists():
+        try:
+            prev = json.loads(out_path.read_text(encoding="utf-8"))
+            if isinstance(prev, dict) and prev.get("export_hints"):
+                result = result.model_copy(update={"export_hints": ExportHints.model_validate(prev["export_hints"])})
+        except Exception:
+            pass
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
 
 
 def output_path_for(item_source: Path, output_dir: Path | None) -> Path:
@@ -72,8 +86,7 @@ def _finish_batch_job(
             continue
 
         out_path = Path(p.out_file)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+        _write_analysis_preserving_hints(out_path, result)
         seg_part = f" ({len(result.segments)} segs)" if result.segments is not None else ""
         console.print(f"  -> Wrote [green]{out_path}[/green]{seg_part}")
 
@@ -292,8 +305,7 @@ def run(
 
         console.print(f"[{idx}/{len(items)}] Analyzing [bold]{item.source_path.name}[/bold] ({item.media_type})...")
         result = pipeline.analyze(item)
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        out_file.write_text(result.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+        _write_analysis_preserving_hints(out_file, result)
         analyzed_count += 1
 
         seg_part = f", {len(result.segments)} segs" if result.segments is not None else ""

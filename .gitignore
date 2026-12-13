@@ -9,6 +9,7 @@ output/
 debug_sheets/
 .batch_state/
 *.pt
+.ruff_cache/
 
 # Director runs
 runs/

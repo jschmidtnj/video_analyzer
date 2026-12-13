@@ -42,7 +42,7 @@ def extract_video_frame(video_path: Path, timestamp_sec: float) -> np.ndarray:
         stream = container.streams.video[0]
         if timestamp_sec > 0 and stream.time_base is not None:
             pts = int(timestamp_sec / float(stream.time_base))
-            with contextlib.suppress(av.AVError):
+            with contextlib.suppress(av.FFmpegError):
                 container.seek(pts, stream=stream, backward=True)
         chosen: np.ndarray | None = None
         for frame in container.decode(stream):
@@ -290,7 +290,7 @@ def render_proxy_rough_cut(
                     stream = container.streams.video[0]
                     if scene.start > 0 and stream.time_base is not None:
                         pts = int(scene.start / float(stream.time_base))
-                        with contextlib.suppress(av.AVError):
+                        with contextlib.suppress(av.FFmpegError):
                             container.seek(pts, stream=stream, backward=True)
                     next_target_t = scene.start
                     step = 1.0 / fps

@@ -401,7 +401,7 @@ def _export_animated_360_clip(
                 stream = container.streams.video[0]
                 if not pre_trimmed and scene.start > 0 and stream.time_base is not None:
                     pts = int(scene.start / float(stream.time_base))
-                    with contextlib.suppress(av.AVError):
+                    with contextlib.suppress(av.FFmpegError):
                         container.seek(pts, stream=stream, backward=True)
                 base_t: float | None = None
                 for frame in container.decode(stream):

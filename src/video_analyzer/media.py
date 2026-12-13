@@ -326,7 +326,7 @@ def sample_video_frames(
                 while target_t < duration_sec:
                     try:
                         container.seek(int(target_t * av.time_base), backward=True, any_frame=False)
-                    except av.AVError:
+                    except av.FFmpegError:
                         break
                     found = False
                     for frame in container.decode(s0):

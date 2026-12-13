@@ -16,15 +16,12 @@ from video_director.catalog import (
     build_catalog,
     build_catalog_index,
     inspect_catalog_clips,
+    search_catalog_entries,
 )
-from video_director.director import run_director_agent, run_refine_agent
-from video_director.exporter import (
-    Insta360RsStitcher,
-    export_google_vids_bundle,
-    render_previews,
-    render_proxy_rough_cut,
-)
-from video_director.schemas import AspectRatio, EditPlan
+from video_director.schemas import EditPlan
+
+DEFAULT_DIRECTOR_MODEL = "gemini-4-neon"
+DEFAULT_THINKING_LEVEL = "medium"
 
 app = typer.Typer(
     name="video-director",
@@ -59,6 +56,24 @@ def cmd_build_catalog(
     )
 
 
+@app.command("search-catalog")
+def cmd_search_catalog(
+    catalog_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to full catalog.json."),
+    query: str = typer.Option("", "--query", "-q", help="Space-separated keywords to match."),
+    media_type: str = typer.Option("", "--type", "-t", help="Optional media_type filter (video_360, video_flat, photo_360, photo_flat)."),
+    min_sharpness: float = typer.Option(0.0, "--min-sharpness", min=0.0, max=1.0, help="Minimum segment sharpness."),
+    limit: int = typer.Option(25, "--limit", "-n", min=1, help="Max results to print."),
+) -> None:
+    """Search catalog.json by keyword, media type, and sharpness."""
+    import json
+
+    catalog = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
+    results = search_catalog_entries(
+        catalog, query=query, media_type=media_type, min_sharpness=min_sharpness, limit=limit
+    )
+    print(json.dumps(results, indent=2))
+
+
 @app.command("inspect-clips")
 def cmd_inspect_clips(
     catalog_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to full catalog.json."),
@@ -84,6 +99,17 @@ def cmd_plan_edit(
     duration: int = typer.Option(120, "--duration", "-d", min=10, help="Target total video duration in seconds."),
     aspect_ratio: str = typer.Option("16:9", "--aspect-ratio", "-a", help="Output aspect ratio (16:9, 9:16, 1:1)."),
     project_name: str = typer.Option("video_recap", "--name", help="Short project name."),
+    model: str = typer.Option(DEFAULT_DIRECTOR_MODEL, "--model", help="Director model name (default: gemini-4-neon)."),
+    thinking_level: str = typer.Option(
+        DEFAULT_THINKING_LEVEL,
+        "--thinking-level",
+        help="Thinking level (minimal, low, medium, high, xhigh).",
+    ),
+    runner: str = typer.Option(
+        "cli",
+        "--runner",
+        help="Agent runner: 'cli' (Antigravity CLI `agy` via subscription, default) or 'sdk' (Python SDK via GEMINI_API_KEY).",
+    ),
     previews_dir: Optional[Path] = typer.Option(None, "--previews-dir", help="Directory for visual QA previews."),
     preview_qa: bool = typer.Option(True, "--preview-qa/--no-preview-qa", help="Render contact_sheet.jpg and let the agent visually inspect & refine framing."),
 ) -> None:
@@ -91,6 +117,8 @@ def cmd_plan_edit(
     load_dotenv()
     if aspect_ratio not in ("16:9", "9:16", "1:1"):
         raise typer.BadParameter("aspect_ratio must be one of: 16:9, 9:16, 1:1")
+    if runner not in ("sdk", "cli"):
+        raise typer.BadParameter("runner must be one of: sdk, cli")
 
     if catalog_path is None:
         catalog_path = output.with_name("catalog.json")
@@ -107,6 +135,8 @@ def cmd_plan_edit(
             encoding="utf-8",
         )
 
+    from video_director.director import run_director_agent
+
     plan = run_director_agent(
         catalog_path=catalog_path,
         catalog_index_path=index_path,
@@ -115,6 +145,9 @@ def cmd_plan_edit(
         target_duration_sec=duration,
         aspect_ratio=aspect_ratio,  # type: ignore[arg-type]
         project_name=project_name,
+        model=model,
+        thinking_level=thinking_level,
+        runner=runner,  # type: ignore[arg-type]
         previews_dir=previews_dir,
         enable_preview_qa=preview_qa,
     )
@@ -130,16 +163,34 @@ def cmd_refine_edit(
     catalog_path: Path = typer.Option(..., "--catalog", "-c", exists=True, dir_okay=False, help="Path to full catalog.json."),
     feedback: str = typer.Option(..., "--feedback", "-f", help="Natural-language edit feedback."),
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Optional output path (defaults to updating plan_path in place)."),
+    model: str = typer.Option(DEFAULT_DIRECTOR_MODEL, "--model", help="Director model name (default: gemini-4-neon)."),
+    thinking_level: str = typer.Option(
+        DEFAULT_THINKING_LEVEL,
+        "--thinking-level",
+        help="Thinking level (minimal, low, medium, high, xhigh).",
+    ),
+    runner: str = typer.Option(
+        "cli",
+        "--runner",
+        help="Agent runner: 'cli' (Antigravity CLI `agy` via subscription, default) or 'sdk' (Python SDK via GEMINI_API_KEY).",
+    ),
     previews_dir: Optional[Path] = typer.Option(None, "--previews-dir", help="Directory for visual QA previews."),
     preview_qa: bool = typer.Option(True, "--preview-qa/--no-preview-qa", help="Re-render contact sheets and let the agent inspect changes."),
 ) -> None:
     """Iteratively refine an existing edit_plan.json using the Antigravity Director Agent."""
     load_dotenv()
+    if runner not in ("sdk", "cli"):
+        raise typer.BadParameter("runner must be one of: sdk, cli")
+    from video_director.director import run_refine_agent
+
     plan = run_refine_agent(
         plan_path=plan_path,
         catalog_path=catalog_path,
         feedback=feedback,
         output_plan_path=output,
+        model=model,
+        thinking_level=thinking_level,
+        runner=runner,  # type: ignore[arg-type]
         previews_dir=previews_dir,
         enable_preview_qa=preview_qa,
     )
@@ -195,6 +246,8 @@ def cmd_preview_edit(
     video_width: int = typer.Option(854, "--video-width", min=320, help="Rough-cut video width in pixels (default 854 = 480p 16:9)."),
 ) -> None:
     """Render fast reframed JPEG previews + contact sheets (and optional .lrv rough-cut MP4)."""
+    from video_director.preview import render_previews, render_proxy_rough_cut
+
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
     files = render_previews(plan, output_dir=output_dir, width=width)
     for f in files:
@@ -257,6 +310,8 @@ def cmd_export_clips(
     dry_run: bool = typer.Option(False, "--dry-run", help="Print commands & generate manifest/storyboard without rendering."),
 ) -> None:
     """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the Google Vids bundle."""
+    from video_director.exporter import Insta360RsStitcher, export_google_vids_bundle
+
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
     result = export_google_vids_bundle(
         plan=plan,

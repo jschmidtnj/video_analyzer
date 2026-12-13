@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from video_analyzer.schemas import MediaAnalysis, MediaType
+from video_analyzer.schemas import MediaType
 
 
 class CatalogObjectHint(BaseModel):
@@ -16,6 +16,7 @@ class CatalogObjectHint(BaseModel):
 
     label: str
     description: Optional[str] = None
+    prominence: Optional[str] = None
     facing_camera: Optional[bool] = None
     yaw: Optional[float] = None
     pitch: Optional[float] = None
@@ -33,6 +34,7 @@ class CatalogSegment(BaseModel):
     motion: Optional[float] = None
     stability: Optional[float] = None
     sharpness: Optional[float] = None
+    clean_range: Optional[list[float]] = None
     has_speech: bool = False
     transcript: Optional[str] = None
     key_objects: list[CatalogObjectHint] = Field(default_factory=list)
@@ -128,6 +130,52 @@ def inspect_catalog_clips(catalog: MediaCatalog, filenames: list[str]) -> list[C
     ]
 
 
+def search_catalog_entries(
+    catalog: MediaCatalog,
+    query: str = "",
+    media_type: str = "",
+    min_sharpness: float = 0.0,
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Search *catalog* by keyword, media_type, and minimum sharpness."""
+    terms = [t.lower() for t in query.split() if t.strip()]
+    results: list[dict[str, Any]] = []
+    for e in catalog.entries:
+        if media_type and e.type != media_type:
+            continue
+        max_sharp = max((s.sharpness for s in e.segments if s.sharpness is not None), default=1.0)
+        if min_sharpness > 0.0 and max_sharp < min_sharpness:
+            continue
+        if terms:
+            haystack = " ".join(
+                [
+                    e.file,
+                    e.summary,
+                    e.activity or "",
+                    e.environment or "",
+                    " ".join(e.tags),
+                    " ".join(s.description for s in e.segments),
+                ]
+            ).lower()
+            if not all(t in haystack for t in terms):
+                continue
+        results.append(
+            {
+                "file": e.file,
+                "proxy_file": e.proxy_file,
+                "type": e.type,
+                "captured_at": e.captured_at,
+                "duration": e.duration,
+                "summary": e.summary,
+                "tags": e.tags,
+                "max_sharpness": round(max_sharp, 3) if e.segments else None,
+            }
+        )
+        if len(results) >= max(1, limit):
+            break
+    return results
+
+
 def _summarize_object(obj: dict[str, Any]) -> CatalogObjectHint:
     yaw = obj.get("yaw")
     pitch = obj.get("pitch")
@@ -144,6 +192,7 @@ def _summarize_object(obj: dict[str, Any]) -> CatalogObjectHint:
     return CatalogObjectHint(
         label=obj.get("label", "unknown"),
         description=obj.get("description"),
+        prominence=obj.get("prominence"),
         facing_camera=obj.get("facing_camera"),
         yaw=yaw,
         pitch=pitch,
@@ -162,10 +211,12 @@ def build_catalog(media_dir: Path, max_objects_per_segment: int = 4) -> MediaCat
 
         segments: list[CatalogSegment] = []
         for seg in raw.get("segments") or []:
-            # Prioritize people / facing_camera objects first for framing hints.
+            # Prioritize primary subjects, then people facing camera.
+            prom_rank = {"primary": 0, "secondary": 1, "background": 2}
             sorted_objs = sorted(
                 seg.get("objects") or [],
                 key=lambda o: (
+                    prom_rank.get(o.get("prominence") or "", 1),
                     0 if o.get("label") == "person" else 1,
                     0 if o.get("facing_camera") else 1,
                 ),
@@ -180,6 +231,7 @@ def build_catalog(media_dir: Path, max_objects_per_segment: int = 4) -> MediaCat
                     motion=seg.get("motion"),
                     stability=seg.get("stability"),
                     sharpness=seg.get("sharpness"),
+                    clean_range=seg.get("clean_range"),
                     has_speech=bool(audio.get("has_speech", False)),
                     transcript=audio.get("transcript"),
                     key_objects=[_summarize_object(o) for o in sorted_objs],

@@ -18,6 +18,7 @@ from video_director.exporter import (
     export_google_vids_bundle,
     has_animated_keyframes,
     interpolate_camera_pose,
+    load_export_hints,
     synthesize_tracking_keyframes,
 )
 from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
@@ -349,3 +350,120 @@ def test_native_director_tools(tmp_path: Path) -> None:
     ok_msg = save_edit_plan(valid_plan.model_dump_json())
     assert ok_msg.startswith("OK:")
     assert plan_out.exists()
+
+
+def test_export_hints_from_analysis_json(tmp_path: Path) -> None:
+    analysis = {
+        "file": "VID_LONG.insv",
+        "type": "video_360",
+        "resolution": [1664, 832],
+        "duration": 900.0,
+        "summary": "Long bumpy vehicle ride.",
+        "export_hints": {
+            "stabilization": "off",
+            "rotate_180": True,
+            "roll_deg": -5.0,
+            "reason": "Long vehicle recording gyro drift",
+        },
+        "segments": [],
+    }
+    (tmp_path / "VID_LONG_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    scene = PlannedScene(id="ride", source_file="VID_LONG.insv", start=300.0, end=306.0)
+    hints = load_export_hints(scene, tmp_path)
+    assert hints.stabilization == "off"
+    assert hints.rotate_180 is True
+    assert hints.roll_deg == -5.0
+
+    plan = EditPlan(project_name="hints_test", source_dir=str(tmp_path), scenes=[scene])
+    res = export_google_vids_bundle(plan, tmp_path / "out", dry_run=True)
+    # Stitch command uses stabilization=off from export_hints
+    assert "--stabilization" in res.commands[0]
+    assert res.commands[0][res.commands[0].index("--stabilization") + 1] == "off"
+    # FFmpeg command includes hflip,vflip and roll=-5.00
+    vf_idx = res.commands[1].index("-vf")
+    assert "hflip,vflip," in res.commands[1][vf_idx + 1]
+    assert "roll=-5.00" in res.commands[1][vf_idx + 1]
+
+
+def test_single_subject_track_lock_and_clean_range(tmp_path: Path) -> None:
+    from video_analyzer.segments import SegmentAccumulator, compute_clean_range
+
+    # Multiple people in the same segment: tracker must lock onto the primary facing_camera person
+    # and NOT jump to the background passerby at yaw=-150.
+    analysis = {
+        "file": "VID_MULTI.insv",
+        "type": "video_360",
+        "resolution": [1664, 832],
+        "duration": 10.0,
+        "summary": "Walk with passerby.",
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 10.0,
+                "description": "Walking.",
+                "motion": 0.2,
+                "stability": 0.9,
+                "sharpness": 0.8,
+                "brightness": 0.6,
+                "clean_range": [2.0, 8.0],
+                "objects": [
+                    {
+                        "label": "person",
+                        "prominence": "background",
+                        "facing_camera": False,
+                        "positions": [
+                            {"start": 1.0, "end": 5.0, "yaw": -150.0, "pitch": 0.0, "w": 20.0, "h": 30.0},
+                        ],
+                    },
+                    {
+                        "label": "person",
+                        "prominence": "primary",
+                        "facing_camera": True,
+                        "positions": [
+                            {"start": 1.0, "end": 3.0, "yaw": 12.0, "pitch": -8.0, "w": 45.0, "h": 65.0},
+                            {"start": 3.0, "end": 6.0, "yaw": 18.0, "pitch": -8.0, "w": 45.0, "h": 65.0},
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    (tmp_path / "VID_MULTI_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    scene = PlannedScene(id="multi", source_file="VID_MULTI.insv", start=1.0, end=6.0, track_object="person")
+    kfs = synthesize_tracking_keyframes(scene, tmp_path)
+    assert all(0.0 <= k.yaw <= 30.0 for k in kfs)
+
+    # compute_clean_range trims blurry/high-motion edges
+    acc = SegmentAccumulator(index=0, start_sec=0.0, end_sec=10.0)
+    acc.sub_windows = [
+        (0.0, 2.0, 0.85, 0.2),  # blurry handoff start
+        (2.0, 4.0, 0.20, 0.8),
+        (4.0, 6.0, 0.22, 0.82),
+        (6.0, 8.0, 0.18, 0.78),
+        (8.0, 10.0, 0.90, 0.15),  # blurry end
+    ]
+    assert compute_clean_range(acc) == [2.0, 8.0]
+
+
+def test_ken_burns_frame_and_schema() -> None:
+    import numpy as np
+    from video_director.exporter import render_ken_burns_frame
+
+    scene = PlannedScene(
+        id="still_kb",
+        source_file="IMG_001.jpg",
+        media_type="photo_flat",
+        start=0.0,
+        end=4.0,
+        ken_burns="zoom_in",
+    )
+    assert scene.ken_burns == "zoom_in"
+
+    img = np.zeros((720, 1280, 3), dtype=np.uint8)
+    img[200:500, 400:900] = (40, 120, 220)
+    for mode in ("zoom_in", "zoom_out", "pan_left", "pan_right"):
+        f0 = render_ken_burns_frame(img, 640, 360, mode, 0.0)
+        f1 = render_ken_burns_frame(img, 640, 360, mode, 1.0)
+        assert f0.shape == (360, 640, 3)
+        assert f1.shape == (360, 640, 3)
+        assert not np.array_equal(f0, f1)

@@ -19,14 +19,14 @@ Use this workflow when the user wants to plan, refine, preview, or export a vide
      --prompt "<creative brief>" --duration 300 --name <project> -o runs/<project>/edit_plan.json
    ```
 2. **Or shortlist & draft manually from `catalog_index.json` first (do NOT read the full `catalog.json` end-to-end)**:
-   - Read `runs/<project>/catalog_index.json` in a single read to pick 8–15 diverse, high-sharpness, high-stability candidate clips.
-   - Fetch full segment timestamps and spherical `yaw`/`pitch` coordinates ONLY for shortlisted clips:
+   - Read `runs/<project>/catalog_index.json` in a single read (or search with `poetry run video-director search-catalog runs/<project>/catalog.json --query "..." --min-sharpness 0.7`) to pick diverse, high-sharpness, high-stability candidate clips.
+   - Fetch full segment timestamps, `clean_range` (if present, prefer trimming inside it to avoid blurry edges), and `prominence` (`primary` / `secondary` / `background`) + spherical `yaw`/`pitch` coordinates ONLY for shortlisted clips:
      ```bash
      poetry run video-director inspect-clips runs/<project>/catalog.json <file1.insv> <file2.insv> ...
      ```
 3. **Draft `runs/<project>/edit_plan.json`** matching `video_director.schemas.EditPlan`:
    - Pick crisp, stable segments with varied pacing and visual storytelling.
-   - For `video_360` and `photo_360`, set `keyframes` from the subject's `yaw`/`pitch` coordinates (`fov`: `80–100°`). For close-up people (`h >= 45°`), lift `pitch` by `+6° to +10°` and widen `fov` to `105–115°` so heads aren't cropped — or set `track_object: "person"` to auto-generate smooth, headroom-biased tracking keyframes from `*_analysis.json`. Adding 2+ keyframes produces smooth cosine ease-in-out camera pans/zooms.
+   - For `video_360` and `photo_360`, set `keyframes` from the subject's `yaw`/`pitch` coordinates (`fov`: `80–100°`). Adding 2+ keyframes produces smooth cosine ease-in-out camera pans and zooms (`fov` changes) on both 360° videos and 360° photos. For `photo_flat`, you can set `ken_burns` (`"zoom_in"`, `"zoom_out"`, `"pan_left"`, or `"pan_right"`). For close-up people (`h >= 45°`), lift `pitch` by `+6° to +10°` and widen `fov` to `105–115°` so heads aren't cropped — or set `track_object: "person"` to auto-generate smooth, headroom-biased tracking keyframes from `*_analysis.json`.
    - Set `transition` (`cut`, `crossfade`, or `fade_black`) plus `title`, `caption`, and `narration` for Google Vids storyboarding.
 4. **Validate & visually QA via `.lrv` proxy contact sheets (and optional 480p rough-cut video)**:
    ```bash

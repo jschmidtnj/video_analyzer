@@ -41,6 +41,7 @@ from video_analyzer.schemas import (
 )
 from video_analyzer.segments import (
     SegmentAccumulator as _SegmentAccumulator,
+    compute_clean_range,
     compute_visual_similarity,
     merge_similar_segments,
     track_segment_objects as _dedup_segment_objects,
@@ -127,6 +128,7 @@ class PreparedBatchItem(BaseModel):
     seg_yolo: dict[int, list[DetectedObject]] = Field(default_factory=dict)
     seg_audio: dict[int, AudioInfo] = Field(default_factory=dict)
     seg_metrics: dict[int, tuple[float, float, float, float]] = Field(default_factory=dict)
+    seg_clean_ranges: dict[int, list[float]] = Field(default_factory=dict)
 
 
 class BatchJobState(BaseModel):
@@ -206,6 +208,7 @@ def _build_video_segment(
     yolo_objs: list[DetectedObject],
     audio_info: Optional[AudioInfo],
     vseg: Optional[object],
+    clean_range: Optional[list[float]] = None,
 ) -> VideoSegment:
     mot, stab, shp, brt = metrics
     if vseg is None:
@@ -219,6 +222,7 @@ def _build_video_segment(
             stability=stab,
             sharpness=shp,
             brightness=brt,
+            clean_range=clean_range,
             audio=audio_info,
             objects=yolo_objs,
         )
@@ -239,6 +243,7 @@ def _build_video_segment(
         stability=stab,
         sharpness=shp,
         brightness=brt,
+        clean_range=clean_range,
         audio=audio_info,
         objects=merged_objs,
     )
@@ -253,6 +258,7 @@ def _assemble_video_analysis(
     seg_audio: dict[int, AudioInfo],
     seg_metrics: dict[int, tuple[float, float, float, float]],
     vlm_batches: list[VlmVideoBatch360 | VlmVideoBatchFlat],
+    seg_clean_ranges: Optional[dict[int, list[float]]] = None,
 ) -> MediaAnalysis:
     vlm_seg_map: dict[int, object] = {}
     summaries, activities, mounts, envs, all_tags = [], [], [], [], []
@@ -279,6 +285,7 @@ def _assemble_video_analysis(
             yolo_objs=seg_yolo[seg_idx],
             audio_info=seg_audio.get(seg_idx),
             vseg=vlm_seg_map.get(seg_idx),
+            clean_range=(seg_clean_ranges or {}).get(seg_idx),
         )
         for seg_idx, start_sec, end_sec in seg_windows
     ]
@@ -554,6 +561,7 @@ class MediaAnalyzerPipeline:
             seg_audio=seg_audio,
             seg_metrics=seg_metrics,
             vlm_batches=vlm_batches,
+            seg_clean_ranges={a.index: cr for a in ordered_accs if (cr := compute_clean_range(a)) is not None},
         )
 
     # --- Batch API mode ---
@@ -631,6 +639,7 @@ class MediaAnalyzerPipeline:
             seg_yolo=seg_yolo,
             seg_audio=seg_audio,
             seg_metrics=seg_metrics,
+            seg_clean_ranges={a.index: cr for a in ordered_accs if (cr := compute_clean_range(a)) is not None},
         )
         return prepared, entries
 
@@ -715,5 +724,6 @@ class MediaAnalyzerPipeline:
             seg_yolo=prepared.seg_yolo,
             seg_audio=prepared.seg_audio,
             seg_metrics=prepared.seg_metrics,
+            seg_clean_ranges=prepared.seg_clean_ranges,
             vlm_batches=vlm_batches,
         )

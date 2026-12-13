@@ -26,6 +26,39 @@ class SegmentAccumulator:
     best_visual: Optional[np.ndarray] = None
     raw_objects: list[tuple[float, DetectedObject]] = field(default_factory=list)
     brightnesses: list[float] = field(default_factory=list)
+    sub_windows: list[tuple[float, float, float, float]] = field(default_factory=list)
+
+
+def _acc_window_summary(acc: SegmentAccumulator) -> tuple[float, float, float, float]:
+    mean_mot = float(np.mean(acc.motions)) if acc.motions else 0.0
+    mean_shp = float(np.mean(acc.sharpnesses)) if acc.sharpnesses else 0.0
+    return (acc.start_sec, acc.end_sec, mean_mot, mean_shp)
+
+
+def compute_clean_range(acc: SegmentAccumulator) -> Optional[list[float]]:
+    """Return [start, end] excluding blurry or high-motion edge sub-windows, if tighter than the full segment."""
+    wins = acc.sub_windows
+    if len(wins) < 3:
+        return None
+    median_shp = float(np.median([w[3] for w in wins]))
+    shp_floor = median_shp * 0.55
+
+    def _is_clean(w: tuple[float, float, float, float]) -> bool:
+        _, _, mot, shp = w
+        return mot <= 0.65 and shp >= shp_floor
+
+    lo = 0
+    while lo < len(wins) and not _is_clean(wins[lo]):
+        lo += 1
+    hi = len(wins) - 1
+    while hi >= lo and not _is_clean(wins[hi]):
+        hi -= 1
+    if lo > hi or (lo == 0 and hi == len(wins) - 1):
+        return None
+    c_start, c_end = wins[lo][0], wins[hi][1]
+    if (c_end - c_start) < 2.0:
+        return None
+    return [round(c_start, 2), round(c_end, 2)]
 
 
 def _mean_yaw_deg(yaws: list[float]) -> float:
@@ -189,6 +222,10 @@ def merge_similar_segments(
     if len(accs) <= 1 or max_segment_sec <= 0 or similarity_threshold >= 1.0:
         return accs
 
+    for acc in accs:
+        if not acc.sub_windows:
+            acc.sub_windows = [_acc_window_summary(acc)]
+
     merged: list[SegmentAccumulator] = [accs[0]]
     prev_major = _major_subjects(track_segment_objects(accs[0].raw_objects, is_360), is_360)
     prev_has_speech = bool(transcript_for_window(transcript_chunks, accs[0].start_sec, accs[0].end_sec))
@@ -215,6 +252,7 @@ def merge_similar_segments(
         prev.sharpnesses.extend(curr.sharpnesses)
         prev.brightnesses.extend(curr.brightnesses)
         prev.raw_objects.extend(curr.raw_objects)
+        prev.sub_windows.extend(curr.sub_windows)
         if curr.best_sharpness > prev.best_sharpness and curr.best_visual is not None:
             prev.best_sharpness = curr.best_sharpness
             prev.best_visual = curr.best_visual

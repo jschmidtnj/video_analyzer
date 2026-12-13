@@ -44,6 +44,10 @@ class PlannedScene(BaseModel):
         None,
         description="Optional object label to auto-track from *_analysis.json (e.g., 'person') with headroom bias.",
     )
+    ken_burns: Optional[Literal["zoom_in", "zoom_out", "pan_left", "pan_right"]] = Field(
+        None,
+        description="Optional smooth Ken Burns motion for flat photos (photo_flat).",
+    )
     title: Optional[str] = Field(None, description="Optional on-screen title for Google Vids.")
     caption: Optional[str] = Field(None, description="Optional subtitle/caption text.")
     narration: Optional[str] = Field(None, description="Optional voiceover script for this scene in Google Vids.")

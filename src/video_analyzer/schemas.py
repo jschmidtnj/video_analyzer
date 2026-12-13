@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 
 MediaType = Literal["video_360", "video_flat", "photo_360", "photo_flat"]
+Prominence = Literal["primary", "secondary", "background"]
 
 
 class ObjectPosition(BaseModel):
@@ -35,6 +36,7 @@ class DetectedObject(BaseModel):
 
     label: str
     description: Optional[str] = None
+    prominence: Optional[Prominence] = None
     facing_camera: Optional[bool] = None
     # Direct location (used for still photos and intermediate per-frame YOLO detections)
     yaw: Optional[float] = None
@@ -57,6 +59,15 @@ class AudioInfo(BaseModel):
     sounds: Optional[list[str]] = None
 
 
+class ExportHints(BaseModel):
+    """Optional orientation/stabilization overrides stored in *_analysis.json for downstream renderers."""
+
+    stabilization: Optional[Literal["flow-state", "direction-lock", "off"]] = None
+    roll_deg: float = Field(0.0, ge=-180.0, le=180.0)
+    rotate_180: bool = False
+    reason: Optional[str] = None
+
+
 class VideoSegment(BaseModel):
     """Objective description of a time segment within a video."""
 
@@ -68,8 +79,10 @@ class VideoSegment(BaseModel):
     stability: float = Field(..., ge=0.0, le=1.0)
     sharpness: float = Field(..., ge=0.0, le=1.0)
     brightness: float = Field(..., ge=0.0, le=1.0)
+    clean_range: Optional[list[float]] = None
     audio: Optional[AudioInfo] = None
     objects: list[DetectedObject] = Field(default_factory=list)
+    export_hints: Optional[ExportHints] = None
 
 
 class MediaAnalysis(BaseModel):
@@ -92,3 +105,4 @@ class MediaAnalysis(BaseModel):
     brightness: Optional[float] = None
     objects: Optional[list[DetectedObject]] = None
     segments: Optional[list[VideoSegment]] = None
+    export_hints: Optional[ExportHints] = None

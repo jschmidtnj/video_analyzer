@@ -372,6 +372,8 @@ def render_clip_compass(
     Automatically uses the sibling `.lrv` proxy when given a `.insv` file for instant rendering.
     """
     resolved = find_proxy_for_media(media_path) or media_path
+    if not resolved.exists():
+        raise FileNotFoundError(f"Media file not found (and no sibling .lrv proxy): {media_path}")
 
     is_photo = resolved.suffix.lower() in {".jpg", ".jpeg", ".png", ".insp", ".heic", ".webp"}
     frame_bgr = load_photo_bgr(resolved) if is_photo else extract_video_frame(resolved, max(0.0, timestamp_sec))

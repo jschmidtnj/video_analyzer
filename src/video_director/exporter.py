@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import subprocess
 import threading
 import time
@@ -11,6 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import av
 import cv2
@@ -31,6 +33,9 @@ from video_director.preview import load_photo_bgr
 from video_director.preview import safe_slug as _safe_slug
 from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
 from video_director.stitcher import Insta360RsStitcher, resolve_binary
+
+if TYPE_CHECKING:
+    from video_director.remote import DriveMediaFetcher
 
 __all__ = [
     "ExportResult",
@@ -607,6 +612,8 @@ def export_editor_bundle(
     skip_existing: bool = True,
     workers: int = 2,
     resolution_override: tuple[int, int] | None = None,
+    remote_fetcher: DriveMediaFetcher | None = None,
+    cleanup_remote: bool = True,
     dry_run: bool = False,
 ) -> ExportResult:
     """Export all planned scenes to numbered editor-ready MP4s + manifest + storyboard."""
@@ -614,6 +621,7 @@ def export_editor_bundle(
     source_root = Path(plan.source_dir)
     stitch_cache = cache_dir or (output_dir / ".stitch_cache")
     stitch_cache.mkdir(parents=True, exist_ok=True)
+    remote_cache = stitch_cache / ".remote_cache"
     stitcher = stitcher or Insta360RsStitcher()
     res = resolution_override or plan.resolution or (1920, 1080)
 
@@ -686,7 +694,10 @@ def export_editor_bundle(
         scene = resolve_scene_keyframes(raw_scene, source_root)
         src = scene.resolve_source_path(source_root)
         if not dry_run and not src.exists():
-            raise FileNotFoundError(f"Scene '{scene.id}': source file not found: {src}")
+            if remote_fetcher is not None and remote_fetcher.has_remote(src.name):
+                src = remote_fetcher.fetch_to(src.name, remote_cache, log_fn=_log)
+            else:
+                raise FileNotFoundError(f"Scene '{scene.id}': source file not found: {src}")
 
         out_name = f"{idx:02d}_{_safe_slug(scene.id)}.mp4"
         out_path = output_dir / out_name
@@ -820,12 +831,19 @@ def export_editor_bundle(
         return out_path, out_name, _scene_meta(idx, scene, out_name), scene_cmds
 
     indexed = list(enumerate(plan.scenes, start=1))
-    if dry_run or workers <= 1 or len(indexed) <= 1:
-        results = [_export_one(idx, sc) for idx, sc in indexed]
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(_export_one, idx, sc) for idx, sc in indexed]
-            results = [f.result() for f in futures]
+    try:
+        if dry_run or workers <= 1 or len(indexed) <= 1:
+            results = [_export_one(idx, sc) for idx, sc in indexed]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_export_one, idx, sc) for idx, sc in indexed]
+                results = [f.result() for f in futures]
+    finally:
+        if cleanup_remote and not dry_run and remote_cache.exists():
+            freed = sum(f.stat().st_size for f in remote_cache.rglob("*") if f.is_file())
+            shutil.rmtree(remote_cache, ignore_errors=True)
+            if freed > 0:
+                _log(f"[remote] Cleaned up temporary downloaded source cache ({freed / (1024**3):.2f} GB)")
 
     clip_paths, exported_names, manifest_scenes, commands = [], [], [], []
     for out_path, out_name, meta, scene_cmds in results:

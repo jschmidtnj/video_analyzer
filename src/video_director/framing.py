@@ -397,10 +397,7 @@ def _catmull_rom(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
     u2 = u * u
     u3 = u2 * u
     return 0.5 * (
-        (2.0 * p1)
-        + (-p0 + p2) * u
-        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2
-        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3
+        (2.0 * p1) + (-p0 + p2) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3
     )
 
 

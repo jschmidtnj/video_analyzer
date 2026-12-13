@@ -5,6 +5,7 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
 ## 1. Story Arc & Visual Balance
 - **Match the brief's arc:** Open with a clear establishing beat, alternate focal or high-energy moments with breathing room, and close on a memorable final shot.
 - **Balance subjects and context:** Unless the brief asks for a talking-head or selfie-focused cut, avoid long stretches of identical close-up camera-operator angles. Mix wide environmental context, action/POV angles, and medium/close human moments.
+- **Balance featured people:** When multiple main subjects or companions appear across the footage, distribute human moments across them (together and individually) rather than favoring only the person holding the camera.
 - **Avoid consecutive repetition:** Do not place back-to-back scenes with the same background, identical angle, or repetitive wall/crowd framing.
 
 ## 2. Establishing & Motion/Transit Shots

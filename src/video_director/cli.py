@@ -408,6 +408,7 @@ def cmd_chat(
             continue
         if low.startswith("/export"):
             from video_director.exporter import export_editor_bundle
+            from video_director.remote import DriveMediaFetcher
             from video_director.stitcher import Insta360RsStitcher
 
             plan = EditPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
@@ -431,6 +432,7 @@ def cmd_chat(
                 skip_existing=False,
                 workers=workers,
                 resolution_override=res_override,
+                remote_fetcher=DriveMediaFetcher.from_env(),
             )
             console.print(f"[bold green]Export complete:[/bold green] {res.stitched_path or exports_dir}")
             console.print(f"  Manifest:   [cyan]{res.manifest_path}[/cyan]")
@@ -460,13 +462,37 @@ def cmd_chat(
 def cmd_validate_plan(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
     check_files: bool = typer.Option(True, "--check-files/--no-check-files", help="Verify source files exist on disk."),
+    drive_folder: str | None = typer.Option(
+        None,
+        "--drive-folder",
+        help="Optional Google Drive folder ID/URL for archived clips (defaults to GDRIVE_MEDIA_FOLDER_ID in .env).",
+    ),
 ) -> None:
     """Validate an edit_plan.json against the EditPlan Pydantic schema."""
+    load_dotenv()
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
     _print_plan_table(plan)
 
     if check_files:
-        missing = plan.validate_files_exist()
+        from video_director.remote import DriveMediaFetcher
+
+        root = Path(plan.source_dir)
+        fetcher = DriveMediaFetcher.from_env(folder_override=drive_folder)
+        missing: list[str] = []
+        archived: list[str] = []
+        for scene in plan.scenes:
+            src = scene.resolve_source_path(root)
+            if src.exists():
+                continue
+            if fetcher is not None and fetcher.has_remote(src.name):
+                archived.append(f"{scene.id}: {src.name}")
+            else:
+                missing.append(f"{scene.id}: missing {src}")
+
+        if archived:
+            console.print(f"[cyan]{len(archived)} clip(s) archived on Google Drive (will auto-fetch on export):[/cyan]")
+            for item in archived:
+                console.print(f"  - {item}")
         if missing:
             console.print("[bold red]Missing source files:[/bold red]")
             for m in missing:
@@ -491,6 +517,7 @@ def cmd_preview_edit(
     ),
 ) -> None:
     """Render fast reframed JPEG previews + contact sheets (and optional .lrv rough-cut MP4)."""
+    load_dotenv()
     from video_director.preview import render_previews, render_proxy_rough_cut
 
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
@@ -508,13 +535,16 @@ def cmd_preview_edit(
 @app.command("peek-clip")
 def cmd_peek_clip(
     media_path: Path = typer.Argument(
-        ..., exists=True, dir_okay=False, help="Path to a 360 video (.insv/.lrv) or photo."
+        ...,
+        dir_okay=False,
+        help="Path to a 360 video (.insv/.lrv) or photo (auto-uses sibling .lrv if .insv is archived).",
     ),
     timestamp: float = typer.Option(0.0, "--t", "-t", min=0.0, help="Timestamp in seconds to sample (for videos)."),
     output: Path = typer.Option(Path("peek_compass.jpg"), "--output", "-o", help="Output 2x2 compass JPEG path."),
     width: int = typer.Option(480, "--width", "-w", min=200, help="Width of each compass tile in pixels."),
 ) -> None:
     """Render a fast 2x2 labeled 360-degree compass grid (0 / +90 / 180 / -90 deg) for exact yaw selection."""
+    load_dotenv()
     from video_director.preview import render_clip_compass
 
     out = render_clip_compass(media_path, timestamp_sec=timestamp, output_path=output, tile_width=width)
@@ -569,12 +599,24 @@ def cmd_export_clips(
         max=8,
         help="Number of concurrent clip export workers (default 3 overlaps Metal GPU + CPU/VideoToolbox).",
     ),
+    drive_folder: str | None = typer.Option(
+        None,
+        "--drive-folder",
+        help="Optional Google Drive folder ID/URL to auto-fetch archived clips (defaults to GDRIVE_MEDIA_FOLDER_ID in .env).",
+    ),
+    keep_remote_cache: bool = typer.Option(
+        False,
+        "--keep-remote-cache",
+        help="Keep temporarily downloaded Drive source files in .stitch_cache/.remote_cache after export.",
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Print commands & generate manifest/storyboard without rendering."
     ),
 ) -> None:
     """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the editor export data bundle."""
+    load_dotenv()
     from video_director.exporter import export_editor_bundle
+    from video_director.remote import DriveMediaFetcher
     from video_director.stitcher import Insta360RsStitcher
 
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
@@ -602,6 +644,8 @@ def cmd_export_clips(
         skip_existing=skip_existing,
         workers=workers,
         resolution_override=res_override,
+        remote_fetcher=DriveMediaFetcher.from_env(folder_override=drive_folder),
+        cleanup_remote=not keep_remote_cache,
         dry_run=dry_run,
     )
 

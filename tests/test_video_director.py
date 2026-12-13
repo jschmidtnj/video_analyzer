@@ -11,17 +11,19 @@ from pydantic import ValidationError
 from video_director.catalog import build_catalog, build_catalog_index, inspect_catalog_clips
 from video_director.director import build_director_prompt, build_director_tools
 from video_director.exporter import (
-    Insta360RsStitcher,
-    apply_headroom_bias,
     build_ffmpeg_v360_filter,
     build_ffmpeg_xfade_command,
     export_editor_bundle,
+)
+from video_director.framing import (
+    apply_headroom_bias,
     has_animated_keyframes,
     interpolate_camera_pose,
     load_export_hints,
     synthesize_tracking_keyframes,
 )
 from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
+from video_director.stitcher import Insta360RsStitcher
 
 
 def test_edit_plan_defaults_and_validation() -> None:
@@ -473,82 +475,96 @@ def test_ken_burns_frame_and_schema() -> None:
 def test_format_agy_stream_event_tool_details() -> None:
     from video_director.director import _format_agy_stream_event
 
-    init_line = json.dumps({
-        "event": "init",
-        "conversation_id": "abc-123",
-        "init": {"model": "gemini-4-neon"},
-    })
+    init_line = json.dumps(
+        {
+            "event": "init",
+            "conversation_id": "abc-123",
+            "init": {"model": "gemini-4-neon"},
+        }
+    )
     assert _format_agy_stream_event(init_line) == "[agy init] conversation=abc-123 model=gemini-4-neon"
 
-    read_active = json.dumps({
-        "event": "step_update",
-        "step_update": {
-            "step_index": 2,
-            "state": "ACTIVE",
-            "step_type": "tool",
-            "tool_name": "read_file",
-            "tool_info": {
-                "name": "read_file",
-                "parameters": {"Path": "/tmp/catalog_index.json", "StartLine": 1, "EndLine": 800},
+    read_active = json.dumps(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 2,
+                "state": "ACTIVE",
+                "step_type": "tool",
+                "tool_name": "read_file",
+                "tool_info": {
+                    "name": "read_file",
+                    "parameters": {"Path": "/tmp/catalog_index.json", "StartLine": 1, "EndLine": 800},
+                },
             },
-        },
-    })
-    assert _format_agy_stream_event(read_active) == "[agy #2] tool [ACTIVE] — read_file /tmp/catalog_index.json (L1-800)"
+        }
+    )
+    assert (
+        _format_agy_stream_event(read_active) == "[agy #2] tool [ACTIVE] — read_file /tmp/catalog_index.json (L1-800)"
+    )
 
-    read_done = json.dumps({
-        "event": "step_update",
-        "step_update": {
-            "step_index": 2,
-            "state": "DONE",
-            "step_type": "tool",
-            "tool_name": "read_file",
-            "duration_seconds": 0.42,
-            "tool_info": {
-                "name": "read_file",
-                "parameters": {"Path": "/tmp/catalog_index.json", "StartLine": 1, "EndLine": 800},
-                "output": "800 lines, 42100 bytes",
+    read_done = json.dumps(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 2,
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "read_file",
+                "duration_seconds": 0.42,
+                "tool_info": {
+                    "name": "read_file",
+                    "parameters": {"Path": "/tmp/catalog_index.json", "StartLine": 1, "EndLine": 800},
+                    "output": "800 lines, 42100 bytes",
+                },
             },
-        },
-    })
+        }
+    )
     assert _format_agy_stream_event(read_done) == (
         "[agy #2] tool [DONE] (0.4s) — read_file /tmp/catalog_index.json (L1-800) -> 800 lines, 42100 bytes"
     )
 
-    cmd_active = json.dumps({
-        "event": "step_update",
-        "step_update": {
-            "step_index": 5,
-            "state": "ACTIVE",
-            "step_type": "tool",
-            "tool_name": "run_command",
-            "tool_info": {
-                "name": "run_command",
-                "parameters": {"CommandLine": "poetry run video-director inspect-clips cat.json VID_001.insv"},
+    cmd_active = json.dumps(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 5,
+                "state": "ACTIVE",
+                "step_type": "tool",
+                "tool_name": "run_command",
+                "tool_info": {
+                    "name": "run_command",
+                    "parameters": {"CommandLine": "poetry run video-director inspect-clips cat.json VID_001.insv"},
+                },
             },
-        },
-    })
+        }
+    )
     assert _format_agy_stream_event(cmd_active) == (
         "[agy #5] tool [ACTIVE] — run_command: poetry run video-director inspect-clips cat.json VID_001.insv"
     )
 
-    think_done = json.dumps({
-        "event": "step_update",
-        "step_update": {
-            "step_index": 1,
-            "state": "DONE",
-            "step_type": "agent_response",
-            "duration_seconds": 2.54,
-            "usage": {"thinking_tokens": 63, "output_tokens": 106},
-        },
-    })
+    think_done = json.dumps(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 1,
+                "state": "DONE",
+                "step_type": "agent_response",
+                "duration_seconds": 2.54,
+                "usage": {"thinking_tokens": 63, "output_tokens": 106},
+            },
+        }
+    )
     assert _format_agy_stream_event(think_done) == "[agy #1] model [DONE] (2.5s) — 63 think, 106 out tok"
 
     from video_director.director import _parse_agy_stream_event
 
-    delta_line = json.dumps({
-        "event": "step_update",
-        "step_update": {"step_index": 3, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Hello "},
-    })
+    delta_line = json.dumps(
+        {
+            "event": "step_update",
+            "step_update": {"step_index": 3, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Hello "},
+        }
+    )
     assert _parse_agy_stream_event(delta_line) == ("Hello ", True)
 
 
@@ -638,3 +654,45 @@ def test_resolution_presets_and_bitrate_scaling(tmp_path: Path) -> None:
     ff_cmd = res.commands[1]
     assert "w=3840:h=2160" in ff_cmd[ff_cmd.index("-vf") + 1]
     assert ff_cmd[ff_cmd.index("-b:v") + 1] == "40M"
+
+
+def test_director_cli_smoke_and_validation(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from video_director.cli import app
+
+    runner = CliRunner()
+
+    help_res = runner.invoke(app, ["--help"])
+    assert help_res.exit_code == 0
+    assert "export-clips" in help_res.output
+    assert "plan-edit" in help_res.output
+
+    # Create a minimal plan and verify validate-plan + export-clips --dry-run + invalid --resolution
+    media = tmp_path / "VID_CLI.insv"
+    media.write_bytes(b"stub")
+    plan = EditPlan(
+        project_name="cli_smoke",
+        source_dir=str(tmp_path),
+        scenes=[PlannedScene(id="clip_a", source_file="VID_CLI.insv", start=0.0, end=4.0)],
+    )
+    plan_file = tmp_path / "edit_plan.json"
+    plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+
+    val_res = runner.invoke(app, ["validate-plan", str(plan_file)])
+    assert val_res.exit_code == 0
+    assert "Plan is valid." in val_res.output
+
+    dry_res = runner.invoke(
+        app,
+        ["export-clips", str(plan_file), "-o", str(tmp_path / "exp"), "--resolution", "4k", "--dry-run"],
+    )
+    assert dry_res.exit_code == 0
+    assert "w=3840:h=2160" in dry_res.output
+
+    bad_res = runner.invoke(
+        app,
+        ["export-clips", str(plan_file), "-o", str(tmp_path / "exp"), "--resolution", "8k", "--dry-run"],
+    )
+    assert bad_res.exit_code == 2
+    assert "Unsupported resolution preset" in bad_res.output

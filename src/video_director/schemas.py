@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -44,7 +44,7 @@ class PlannedScene(BaseModel):
 
     id: str = Field(..., min_length=1, description="Short slug identifier (e.g., 'waikiki_sunset').")
     source_file: str = Field(..., description="Filename (relative to source_dir) or absolute path to source media.")
-    proxy_file: Optional[str] = Field(None, description="Optional .lrv proxy filename for fast preview rendering.")
+    proxy_file: str | None = Field(None, description="Optional .lrv proxy filename for fast preview rendering.")
     media_type: MediaType = "video_360"
     start: float = Field(0.0, ge=0.0, description="Trim start time in seconds (for videos).")
     end: float = Field(..., gt=0.0, description="Trim end time in seconds (or display duration for photos).")
@@ -52,22 +52,22 @@ class PlannedScene(BaseModel):
         default_factory=lambda: [CameraKeyframe(t=0.0, yaw=0.0, pitch=0.0, fov=90.0)],
         description="Reframing keyframes for 360 media (sorted by t).",
     )
-    track_object: Optional[str] = Field(
+    track_object: str | None = Field(
         None,
         description="Optional object label to auto-track from *_analysis.json (e.g., 'person') with headroom bias.",
     )
-    ken_burns: Optional[Literal["zoom_in", "zoom_out", "pan_left", "pan_right"]] = Field(
+    ken_burns: Literal["zoom_in", "zoom_out", "pan_left", "pan_right"] | None = Field(
         None,
         description="Optional smooth Ken Burns motion for flat photos (photo_flat).",
     )
-    title: Optional[str] = Field(None, description="Optional on-screen title for the editor storyboard.")
-    caption: Optional[str] = Field(None, description="Optional subtitle/caption text.")
-    narration: Optional[str] = Field(None, description="Optional voiceover script for this scene.")
+    title: str | None = Field(None, description="Optional on-screen title for the editor storyboard.")
+    caption: str | None = Field(None, description="Optional subtitle/caption text.")
+    narration: str | None = Field(None, description="Optional voiceover script for this scene.")
     transition: Literal["cut", "crossfade", "fade_black"] = "cut"
-    notes: Optional[str] = Field(None, description="Director rationale for why this shot was chosen.")
+    notes: str | None = Field(None, description="Director rationale for why this shot was chosen.")
 
     @model_validator(mode="after")
-    def _validate_timing_and_keyframes(self) -> "PlannedScene":
+    def _validate_timing_and_keyframes(self) -> PlannedScene:
         if self.media_type in ("video_360", "video_flat") and self.end <= self.start:
             raise ValueError(f"Scene '{self.id}': end ({self.end}) must be greater than start ({self.start}).")
         if self.keyframes:
@@ -84,7 +84,7 @@ class PlannedScene(BaseModel):
         p = Path(self.source_file)
         return p if p.is_absolute() else source_dir / p
 
-    def resolve_proxy_path(self, source_dir: Path) -> Optional[Path]:
+    def resolve_proxy_path(self, source_dir: Path) -> Path | None:
         if not self.proxy_file:
             return None
         p = Path(self.proxy_file)
@@ -95,19 +95,19 @@ class EditPlan(BaseModel):
     """Complete, human-editable edit plan produced by the Director Agent."""
 
     project_name: str = Field(..., min_length=1, description="Short project name (e.g., 'trip_recap').")
-    prompt: Optional[str] = Field(None, description="Creative brief / user prompt used to generate this plan.")
+    prompt: str | None = Field(None, description="Creative brief / user prompt used to generate this plan.")
     source_dir: str = Field(..., description="Directory containing the raw media and *_analysis.json files.")
     aspect_ratio: AspectRatio = "16:9"
-    resolution: Optional[tuple[int, int]] = Field(
+    resolution: tuple[int, int] | None = Field(
         None,
         description="Output [width, height] in pixels. Defaults to 1080p for the chosen aspect_ratio.",
     )
     fps: float = Field(30.0, gt=0.0, le=120.0)
-    music_mood: Optional[str] = Field(None, description="Suggested background music vibe for the edit.")
+    music_mood: str | None = Field(None, description="Suggested background music vibe for the edit.")
     scenes: list[PlannedScene] = Field(..., min_length=1)
 
     @model_validator(mode="after")
-    def _default_resolution(self) -> "EditPlan":
+    def _default_resolution(self) -> EditPlan:
         if self.resolution is None:
             self.resolution = DEFAULT_RESOLUTIONS[self.aspect_ratio]
         return self

@@ -18,9 +18,7 @@ from video_analyzer.projection import (
 
 def test_bbox_to_spherical_centers_for_cardinal_views():
     for view in DEFAULT_360_VIEWS:
-        yaw, pitch, w, h = bbox_to_spherical(
-            x1=270, y1=190, x2=370, y2=290, tile_w=640, tile_h=480, view=view
-        )
+        yaw, pitch, w, h = bbox_to_spherical(x1=270, y1=190, x2=370, y2=290, tile_w=640, tile_h=480, view=view)
         # Allow +-180 equivalence for BACK view
         expected_yaw = view.yaw_deg
         if abs(expected_yaw) == 180.0:

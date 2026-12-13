@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -19,11 +19,11 @@ class ObjectPosition(BaseModel):
 
     start: float
     end: float
-    yaw: Optional[float] = None
-    pitch: Optional[float] = None
-    w: Optional[float] = None
-    h: Optional[float] = None
-    bbox: Optional[list[float]] = None
+    yaw: float | None = None
+    pitch: float | None = None
+    w: float | None = None
+    h: float | None = None
+    bbox: list[float] | None = None
 
 
 class DetectedObject(BaseModel):
@@ -34,19 +34,19 @@ class DetectedObject(BaseModel):
     """
 
     label: str
-    description: Optional[str] = None
-    prominence: Optional[Prominence] = None
-    facing_camera: Optional[bool] = None
+    description: str | None = None
+    prominence: Prominence | None = None
+    facing_camera: bool | None = None
     # Direct location (used for still photos and intermediate per-frame YOLO detections)
-    yaw: Optional[float] = None
-    pitch: Optional[float] = None
-    w: Optional[float] = None
-    h: Optional[float] = None
-    bbox: Optional[list[float]] = None
+    yaw: float | None = None
+    pitch: float | None = None
+    w: float | None = None
+    h: float | None = None
+    bbox: list[float] | None = None
     # Time-grouped locations (used for video segments)
-    positions: Optional[list[ObjectPosition]] = None
+    positions: list[ObjectPosition] | None = None
     # Internal confidence used during YOLO dedup/merging (excluded from final JSON)
-    confidence: Optional[float] = Field(default=None, exclude=True)
+    confidence: float | None = Field(default=None, exclude=True)
 
 
 class AudioInfo(BaseModel):
@@ -54,17 +54,17 @@ class AudioInfo(BaseModel):
 
     energy: float = Field(..., ge=0.0, le=1.0)
     has_speech: bool = False
-    transcript: Optional[str] = None
-    sounds: Optional[list[str]] = None
+    transcript: str | None = None
+    sounds: list[str] | None = None
 
 
 class ExportHints(BaseModel):
     """Optional orientation/stabilization overrides stored in *_analysis.json for downstream renderers."""
 
-    stabilization: Optional[Literal["flow-state", "direction-lock", "off"]] = None
+    stabilization: Literal["flow-state", "direction-lock", "off"] | None = None
     roll_deg: float = Field(0.0, ge=-180.0, le=180.0)
     rotate_180: bool = False
-    reason: Optional[str] = None
+    reason: str | None = None
 
 
 class VideoSegment(BaseModel):
@@ -73,35 +73,35 @@ class VideoSegment(BaseModel):
     start: float
     end: float
     description: str
-    lighting: Optional[str] = None
+    lighting: str | None = None
     motion: float = Field(..., ge=0.0, le=1.0)
     stability: float = Field(..., ge=0.0, le=1.0)
     sharpness: float = Field(..., ge=0.0, le=1.0)
     brightness: float = Field(..., ge=0.0, le=1.0)
-    clean_range: Optional[list[float]] = None
-    audio: Optional[AudioInfo] = None
+    clean_range: list[float] | None = None
+    audio: AudioInfo | None = None
     objects: list[DetectedObject] = Field(default_factory=list)
-    export_hints: Optional[ExportHints] = None
+    export_hints: ExportHints | None = None
 
 
 class MediaAnalysis(BaseModel):
     """Compact per-clip JSON output for a Director Agent."""
 
     file: str
-    proxy_file: Optional[str] = None
+    proxy_file: str | None = None
     type: MediaType
-    captured_at: Optional[str] = None
-    gps: Optional[list[float]] = None
+    captured_at: str | None = None
+    gps: list[float] | None = None
     resolution: list[int]
-    duration: Optional[float] = None
-    fps: Optional[float] = None
+    duration: float | None = None
+    fps: float | None = None
     summary: str
-    activity: Optional[str] = None
-    camera_mount: Optional[str] = None
-    environment: Optional[str] = None
+    activity: str | None = None
+    camera_mount: str | None = None
+    environment: str | None = None
     tags: list[str] = Field(default_factory=list)
-    sharpness: Optional[float] = None
-    brightness: Optional[float] = None
-    objects: Optional[list[DetectedObject]] = None
-    segments: Optional[list[VideoSegment]] = None
-    export_hints: Optional[ExportHints] = None
+    sharpness: float | None = None
+    brightness: float | None = None
+    objects: list[DetectedObject] | None = None
+    segments: list[VideoSegment] | None = None
+    export_hints: ExportHints | None = None

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Optional
+from typing import IO
 
 import cv2
 import numpy as np
@@ -88,15 +88,15 @@ class PipelineConfig:
     whisper_model: str = "base"
     skip_vlm: bool = False
     skip_whisper: bool = False
-    save_debug_sheets: Optional[Path] = None
-    layout_360_override: Optional[Layout360] = None
+    save_debug_sheets: Path | None = None
+    layout_360_override: Layout360 | None = None
 
 
 @dataclass
 class _LocalPhotoData:
     resolution: list[int]
-    captured_at: Optional[str]
-    gps: Optional[list[float]]
+    captured_at: str | None
+    gps: list[float] | None
     sharpness: float
     brightness: float
     yolo_objs: list[DetectedObject]
@@ -109,21 +109,21 @@ class PreparedBatchItem(BaseModel):
     clip_id: str
     media_type: MediaType
     source_path: str
-    proxy_path: Optional[str] = None
+    proxy_path: str | None = None
     out_file: str
     is_360: bool
     is_photo: bool
     resolution: list[int]
     request_keys: list[str]
-    captured_at: Optional[str] = None
-    gps: Optional[list[float]] = None
+    captured_at: str | None = None
+    gps: list[float] | None = None
     # Photo-only fields
-    photo_sharpness: Optional[float] = None
-    photo_brightness: Optional[float] = None
+    photo_sharpness: float | None = None
+    photo_brightness: float | None = None
     photo_yolo: list[DetectedObject] = Field(default_factory=list)
     # Video-only fields
-    video_fps: Optional[float] = None
-    video_duration_sec: Optional[float] = None
+    video_fps: float | None = None
+    video_duration_sec: float | None = None
     seg_windows: list[tuple[int, float, float]] = Field(default_factory=list)
     seg_yolo: dict[int, list[DetectedObject]] = Field(default_factory=dict)
     seg_audio: dict[int, AudioInfo] = Field(default_factory=dict)
@@ -157,12 +157,12 @@ def _assemble_photo_analysis(
     media_type: MediaType,
     is_360: bool,
     resolution: list[int],
-    captured_at: Optional[str],
-    gps: Optional[list[float]],
-    sharpness: Optional[float],
-    brightness: Optional[float],
+    captured_at: str | None,
+    gps: list[float] | None,
+    sharpness: float | None,
+    brightness: float | None,
     yolo_objs: list[DetectedObject],
-    vlm_res: Optional[VlmPhoto360 | VlmPhotoFlat],
+    vlm_res: VlmPhoto360 | VlmPhotoFlat | None,
     fallback_summary: str = "VLM skipped (local-only YOLO analysis).",
 ) -> MediaAnalysis:
     if vlm_res is None:
@@ -178,11 +178,7 @@ def _assemble_photo_analysis(
             objects=yolo_objs,
         )
 
-    objects = (
-        merge_360_objects(yolo_objs, vlm_res.objs)
-        if is_360
-        else merge_flat_objects(yolo_objs, vlm_res.objs)
-    )
+    objects = merge_360_objects(yolo_objs, vlm_res.objs) if is_360 else merge_flat_objects(yolo_objs, vlm_res.objs)
     return MediaAnalysis(
         file=file_name,
         type=media_type,
@@ -206,9 +202,9 @@ def _build_video_segment(
     is_360: bool,
     metrics: tuple[float, float, float, float],
     yolo_objs: list[DetectedObject],
-    audio_info: Optional[AudioInfo],
-    vseg: Optional[object],
-    clean_range: Optional[list[float]] = None,
+    audio_info: AudioInfo | None,
+    vseg: object | None,
+    clean_range: list[float] | None = None,
 ) -> VideoSegment:
     mot, stab, shp, brt = metrics
     if vseg is None:
@@ -258,7 +254,7 @@ def _assemble_video_analysis(
     seg_audio: dict[int, AudioInfo],
     seg_metrics: dict[int, tuple[float, float, float, float]],
     vlm_batches: list[VlmVideoBatch360 | VlmVideoBatchFlat],
-    seg_clean_ranges: Optional[dict[int, list[float]]] = None,
+    seg_clean_ranges: dict[int, list[float]] | None = None,
 ) -> MediaAnalysis:
     vlm_seg_map: dict[int, object] = {}
     summaries, activities, mounts, envs, all_tags = [], [], [], [], []
@@ -405,18 +401,14 @@ class MediaAnalyzerPipeline:
 
         audio_16k = extract_audio_mono_16k(item.analysis_path) if meta.has_audio else None
         transcript_chunks: list[TranscriptChunk] = (
-            self.whisper.transcribe(audio_16k)
-            if audio_16k is not None and self.whisper is not None
-            else []
+            self.whisper.transcribe(audio_16k) if audio_16k is not None and self.whisper is not None else []
         )
 
         seg_len = max(1.0, self.config.segment_sec)
         accumulators: dict[int, _SegmentAccumulator] = {}
-        prev_rgb: Optional[np.ndarray] = None
+        prev_rgb: np.ndarray | None = None
 
-        for ts, rgb in sample_video_frames(
-            item.analysis_path, sample_fps=self.config.sample_fps, is_360=is_360
-        ):
+        for ts, rgb in sample_video_frames(item.analysis_path, sample_fps=self.config.sample_fps, is_360=is_360):
             seg_idx = int(ts // seg_len)
             acc = accumulators.get(seg_idx)
             if acc is None:
@@ -513,7 +505,7 @@ class MediaAnalyzerPipeline:
     def _analyze_photo(self, item: MediaItem) -> MediaAnalysis:
         is_360 = item.media_type == "photo_360"
         local = self._run_local_photo(item)
-        vlm_res: Optional[VlmPhoto360 | VlmPhotoFlat] = None
+        vlm_res: VlmPhoto360 | VlmPhotoFlat | None = None
         if self.gemini is not None:
             vlm_res = (
                 self.gemini.describe_photo_360(local.vlm_img, local.yolo_objs)
@@ -666,12 +658,10 @@ class MediaAnalyzerPipeline:
 
         if prepared.is_photo:
             text = raw_responses.get(prepared.request_keys[0])
-            vlm_res: Optional[VlmPhoto360 | VlmPhotoFlat] = None
+            vlm_res: VlmPhoto360 | VlmPhotoFlat | None = None
             if text:
                 vlm_res = (
-                    VlmPhoto360.model_validate_json(text)
-                    if prepared.is_360
-                    else VlmPhotoFlat.model_validate_json(text)
+                    VlmPhoto360.model_validate_json(text) if prepared.is_360 else VlmPhotoFlat.model_validate_json(text)
                 )
             return _assemble_photo_analysis(
                 file_name=src_path.name,

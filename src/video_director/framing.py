@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -95,7 +94,7 @@ def project_equirect_fast(
 def apply_headroom_bias(
     pitch: float,
     fov: float,
-    obj_height_deg: Optional[float],
+    obj_height_deg: float | None,
     label: str,
 ) -> tuple[float, float]:
     """Lift pitch and widen FOV for close-up people so heads are not cropped."""
@@ -252,8 +251,6 @@ def has_animated_keyframes(scene: PlannedScene) -> bool:
         return False
     first = scene.keyframes[0]
     return any(
-        abs(k.yaw - first.yaw) > 0.25
-        or abs(k.pitch - first.pitch) > 0.25
-        or abs(k.fov - first.fov) > 0.25
+        abs(k.yaw - first.yaw) > 0.25 or abs(k.pitch - first.pitch) > 0.25 or abs(k.fov - first.fov) > 0.25
         for k in scene.keyframes[1:]
     )

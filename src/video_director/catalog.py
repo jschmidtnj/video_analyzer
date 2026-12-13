@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -15,13 +15,13 @@ class CatalogObjectHint(BaseModel):
     """Compact object location hint to guide 360 reframing."""
 
     label: str
-    description: Optional[str] = None
-    prominence: Optional[str] = None
-    facing_camera: Optional[bool] = None
-    yaw: Optional[float] = None
-    pitch: Optional[float] = None
-    w: Optional[float] = None
-    h: Optional[float] = None
+    description: str | None = None
+    prominence: str | None = None
+    facing_camera: bool | None = None
+    yaw: float | None = None
+    pitch: float | None = None
+    w: float | None = None
+    h: float | None = None
 
 
 class CatalogSegment(BaseModel):
@@ -30,13 +30,13 @@ class CatalogSegment(BaseModel):
     start: float
     end: float
     description: str
-    lighting: Optional[str] = None
-    motion: Optional[float] = None
-    stability: Optional[float] = None
-    sharpness: Optional[float] = None
-    clean_range: Optional[list[float]] = None
+    lighting: str | None = None
+    motion: float | None = None
+    stability: float | None = None
+    sharpness: float | None = None
+    clean_range: list[float] | None = None
     has_speech: bool = False
-    transcript: Optional[str] = None
+    transcript: str | None = None
     key_objects: list[CatalogObjectHint] = Field(default_factory=list)
 
 
@@ -44,14 +44,14 @@ class CatalogEntry(BaseModel):
     """Condensed per-clip entry in the Director catalog."""
 
     file: str
-    proxy_file: Optional[str] = None
+    proxy_file: str | None = None
     type: MediaType
-    captured_at: Optional[str] = None
-    duration: Optional[float] = None
-    fps: Optional[float] = None
+    captured_at: str | None = None
+    duration: float | None = None
+    fps: float | None = None
     summary: str
-    activity: Optional[str] = None
-    environment: Optional[str] = None
+    activity: str | None = None
+    environment: str | None = None
     tags: list[str] = Field(default_factory=list)
     segments: list[CatalogSegment] = Field(default_factory=list)
     photo_objects: list[CatalogObjectHint] = Field(default_factory=list)
@@ -70,16 +70,16 @@ class CatalogIndexEntry(BaseModel):
     """Ultra-compact 1-clip summary for fast Director shortlisting."""
 
     file: str
-    proxy_file: Optional[str] = None
+    proxy_file: str | None = None
     type: MediaType
-    captured_at: Optional[str] = None
-    duration: Optional[float] = None
+    captured_at: str | None = None
+    duration: float | None = None
     summary: str
-    activity: Optional[str] = None
+    activity: str | None = None
     tags: list[str] = Field(default_factory=list)
     segment_count: int = 0
-    max_sharpness: Optional[float] = None
-    avg_stability: Optional[float] = None
+    max_sharpness: float | None = None
+    avg_stability: float | None = None
 
 
 class MediaCatalogIndex(BaseModel):
@@ -124,10 +124,7 @@ def inspect_catalog_clips(catalog: MediaCatalog, filenames: list[str]) -> list[C
     """Return full CatalogEntry details for the requested clip filenames (exact or stem match)."""
     wanted = {f.strip() for f in filenames if f.strip()}
     wanted_stems = {Path(f).stem for f in wanted}
-    return [
-        e for e in catalog.entries
-        if e.file in wanted or Path(e.file).stem in wanted_stems
-    ]
+    return [e for e in catalog.entries if e.file in wanted or Path(e.file).stem in wanted_stems]
 
 
 def search_catalog_entries(
@@ -238,9 +235,7 @@ def build_catalog(media_dir: Path, max_objects_per_segment: int = 4) -> MediaCat
                 )
             )
 
-        photo_objects = [
-            _summarize_object(o) for o in (raw.get("objects") or [])[:max_objects_per_segment]
-        ]
+        photo_objects = [_summarize_object(o) for o in (raw.get("objects") or [])[:max_objects_per_segment]]
 
         entries.append(
             CatalogEntry(

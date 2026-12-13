@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -186,7 +185,7 @@ def compute_sharpness(rgb_frame: np.ndarray) -> float:
     return round(max(0.0, min(1.0, score)), 3)
 
 
-def compute_motion(prev_rgb: Optional[np.ndarray], curr_rgb: np.ndarray) -> float:
+def compute_motion(prev_rgb: np.ndarray | None, curr_rgb: np.ndarray) -> float:
     """Normalized frame-to-frame motion magnitude in [0.0, 1.0]."""
     if prev_rgb is None:
         return 0.0
@@ -220,7 +219,7 @@ def compute_stability(motion_values: list[float]) -> float:
 
 
 def compute_rms_energy(
-    audio_16k: Optional[np.ndarray],
+    audio_16k: np.ndarray | None,
     start_sec: float,
     end_sec: float,
     sample_rate: int = 16000,

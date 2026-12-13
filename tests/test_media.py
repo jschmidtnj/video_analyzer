@@ -75,4 +75,3 @@ def test_metadata_helpers_parse_timestamp_and_filter_null_island():
 
     assert _parse_iso6709("+21.2769-157.8268/") == [21.2769, -157.8268]
     assert _parse_iso6709("+00.0000+000.0000/") is None
-

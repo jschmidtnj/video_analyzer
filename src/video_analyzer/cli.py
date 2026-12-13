@@ -6,7 +6,6 @@ import json
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Optional
 
 import typer
 from dotenv import load_dotenv
@@ -25,7 +24,7 @@ app = typer.Typer(
 console = Console()
 
 
-def output_path_for(item_source: Path, output_dir: Optional[Path]) -> Path:
+def output_path_for(item_source: Path, output_dir: Path | None) -> Path:
     """Return the JSON output path for a media item.
 
     Defaults to the same directory as the source file, named '<stem>_analysis.json'.
@@ -67,7 +66,9 @@ def _finish_batch_job(
         # If a video had requests but every chunk failed to parse, skip writing so it can be re-run cleanly
         if not p.is_photo and p.request_keys and result.summary.startswith("VLM skipped"):
             failed_clips.append(p.clip_id)
-            console.print(f"  [yellow]Warning: malformed/missing VLM response for {p.clip_id}; skipping write so it can be re-run.[/yellow]")
+            console.print(
+                f"  [yellow]Warning: malformed/missing VLM response for {p.clip_id}; skipping write so it can be re-run.[/yellow]"
+            )
             continue
 
         out_path = Path(p.out_file)
@@ -77,7 +78,9 @@ def _finish_batch_job(
         console.print(f"  -> Wrote [green]{out_path}[/green]{seg_part}")
 
     if failed_clips:
-        console.print(f"\n[yellow]{len(failed_clips)} clip(s) skipped due to malformed batch responses: {', '.join(failed_clips)}[/yellow]")
+        console.print(
+            f"\n[yellow]{len(failed_clips)} clip(s) skipped due to malformed batch responses: {', '.join(failed_clips)}[/yellow]"
+        )
 
     tot_cost = usage.estimate_cost_usd(state.model, batch=True)
     cost_str = f"${tot_cost:.4f}" if tot_cost is not None else "n/a"
@@ -92,12 +95,12 @@ def _finish_batch_job(
 
 @app.command()
 def run(
-    input_path: Optional[Path] = typer.Argument(
+    input_path: Path | None = typer.Argument(
         None,
         exists=True,
         help="Path to a single media file or a folder of videos and photos.",
     ),
-    output_dir: Optional[Path] = typer.Option(
+    output_dir: Path | None = typer.Option(
         None,
         "--output-dir",
         "-o",
@@ -105,11 +108,15 @@ def run(
     ),
     recursive: bool = typer.Option(False, "--recursive", "-r", help="Scan subdirectories recursively."),
     skip: int = typer.Option(0, "--skip", "-s", min=0, help="Skip the first N discovered media items."),
-    limit: Optional[int] = typer.Option(None, "--limit", "-n", min=1, help="Process at most N media items (after --skip)."),
+    limit: int | None = typer.Option(
+        None, "--limit", "-n", min=1, help="Process at most N media items (after --skip)."
+    ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Re-analyze even if output JSON exists."),
     model: str = typer.Option("gemini-4-hydrogen", "--model", help="Gemini model ID."),
     thinking_level: str = typer.Option(
-        "LOW", "--thinking-level", help="Gemini thinking level (LOW/MEDIUM/HIGH for Hydrogen; MINIMAL supported on Flash)."
+        "LOW",
+        "--thinking-level",
+        help="Gemini thinking level (LOW/MEDIUM/HIGH for Hydrogen; MINIMAL supported on Flash).",
     ),
     media_resolution: str = typer.Option(
         "MEDIUM", "--media-resolution", help="Gemini vision resolution (LOW/MEDIUM/HIGH). Default: MEDIUM."
@@ -117,22 +124,29 @@ def run(
     batch: bool = typer.Option(
         False, "--batch", help="Use Gemini Batch API (50% cost discount; saves resumable checkpoint to .batch_state/)."
     ),
-    resume_batch: Optional[Path] = typer.Option(
-        None, "--resume-batch", exists=True, help="Resume polling & finalizing an interrupted --batch job from its state JSON."
+    resume_batch: Path | None = typer.Option(
+        None,
+        "--resume-batch",
+        exists=True,
+        help="Resume polling & finalizing an interrupted --batch job from its state JSON.",
     ),
     batch_poll_sec: float = typer.Option(15.0, "--batch-poll-sec", help="Polling interval (seconds) for --batch jobs."),
-    workers: int = typer.Option(3, "--workers", "-w", min=1, help="Parallel worker threads for local prep in --batch mode."),
+    workers: int = typer.Option(
+        3, "--workers", "-w", min=1, help="Parallel worker threads for local prep in --batch mode."
+    ),
     sample_fps: float = typer.Option(1.0, "--sample-fps", help="Frame sampling rate (fps) for YOLO/metrics."),
     segment_sec: float = typer.Option(2.0, "--segment-sec", help="Base segment window duration in seconds."),
     max_segment_sec: float = typer.Option(24.0, "--max-segment-sec", help="Max duration of a merged steady segment."),
     merge_similarity: float = typer.Option(
-        0.72, "--merge-similarity", help="Visual similarity threshold [0..1] for merging adjacent segments (1.0 disables)."
+        0.72,
+        "--merge-similarity",
+        help="Visual similarity threshold [0..1] for merging adjacent segments (1.0 disables).",
     ),
     yolo_model: str = typer.Option("yolo11n.pt", "--yolo-model", help="Ultralytics YOLO model weights."),
     whisper_model: str = typer.Option("base", "--whisper-model", help="faster-whisper model size."),
     skip_vlm: bool = typer.Option(False, "--skip-vlm", help="Skip Gemini API calls (local YOLO + Whisper only)."),
     skip_whisper: bool = typer.Option(False, "--skip-whisper", help="Skip Whisper audio transcription."),
-    save_debug_sheets: Optional[Path] = typer.Option(
+    save_debug_sheets: Path | None = typer.Option(
         None, "--save-debug-sheets", help="Optional directory to save dewarped 2x2 contact sheets for inspection."
     ),
 ) -> None:
@@ -198,7 +212,9 @@ def run(
         for idx, item in enumerate(items, start=1):
             out_file = output_path_for(item.source_path, output_dir)
             if out_file.exists() and not overwrite:
-                console.print(f"[{idx}/{len(items)}] [dim]Skipping {item.source_path.name} ({out_file.name} exists)[/dim]")
+                console.print(
+                    f"[{idx}/{len(items)}] [dim]Skipping {item.source_path.name} ({out_file.name} exists)[/dim]"
+                )
                 continue
             to_process.append((item, out_file))
 
@@ -222,8 +238,7 @@ def run(
                 done_count = 0
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     future_map = {
-                        pool.submit(pipeline.build_batch_item, item, out_file): item
-                        for item, out_file in to_process
+                        pool.submit(pipeline.build_batch_item, item, out_file): item for item, out_file in to_process
                     }
                     for fut in as_completed(future_map):
                         item = future_map[fut]

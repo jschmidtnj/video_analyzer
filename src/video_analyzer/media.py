@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Optional
 
 import av
 import numpy as np
@@ -36,7 +36,7 @@ class MediaItem:
     media_type: MediaType
     source_path: Path  # Original high-res file (e.g., .insv, .mp4, .insp, .jpg)
     analysis_path: Path  # File actually decoded (e.g., .lrv proxy if available, else source_path)
-    proxy_path: Optional[Path] = None
+    proxy_path: Path | None = None
 
 
 @dataclass
@@ -49,12 +49,12 @@ class VideoMetadata:
     duration_sec: float
     video_stream_count: int
     has_audio: bool
-    layout_360: Optional[Layout360] = None
-    captured_at: Optional[str] = None
-    gps: Optional[list[float]] = None
+    layout_360: Layout360 | None = None
+    captured_at: str | None = None
+    gps: list[float] | None = None
 
 
-def _filename_timestamp_fallback(path: Path) -> Optional[str]:
+def _filename_timestamp_fallback(path: Path) -> str | None:
     m = _FILENAME_DT_RE.search(path.stem)
     if not m:
         return None
@@ -62,7 +62,7 @@ def _filename_timestamp_fallback(path: Path) -> Optional[str]:
     return f"{y}-{mo}-{d}T{h}:{mi}:{s}"
 
 
-def _parse_iso6709(val: str) -> Optional[list[float]]:
+def _parse_iso6709(val: str) -> list[float] | None:
     m = _ISO6709_RE.search(val)
     if not m:
         return None
@@ -72,7 +72,7 @@ def _parse_iso6709(val: str) -> Optional[list[float]]:
     return [round(lat, 6), round(lon, 6)]
 
 
-def _dms_to_deg(dms, ref: str) -> Optional[float]:
+def _dms_to_deg(dms, ref: str) -> float | None:
     try:
         d, m, s = (float(x) for x in dms)
     except Exception:
@@ -83,10 +83,10 @@ def _dms_to_deg(dms, ref: str) -> Optional[float]:
     return val
 
 
-def extract_photo_metadata(path: Path) -> tuple[Optional[str], Optional[list[float]]]:
+def extract_photo_metadata(path: Path) -> tuple[str | None, list[float] | None]:
     """Extract (captured_at ISO string, [lat, lon]) from EXIF, falling back to filename."""
-    captured_at: Optional[str] = None
-    gps: Optional[list[float]] = None
+    captured_at: str | None = None
+    gps: list[float] | None = None
     try:
         with Image.open(path) as img:
             exif = img.getexif()
@@ -114,7 +114,7 @@ def extract_photo_metadata(path: Path) -> tuple[Optional[str], Optional[list[flo
     return captured_at, gps
 
 
-def _insta360_key(path: Path) -> Optional[tuple[str, str]]:
+def _insta360_key(path: Path) -> tuple[str, str] | None:
     """Return canonical (timestamp, clip_num) key for Insta360 VID/LRV files."""
     m = _INSTA360_RE.match(path.stem)
     if not m:
@@ -235,20 +235,20 @@ def probe_video(path: Path, is_360: bool) -> VideoMetadata:
         else:
             duration_sec = 0.0
 
-        layout_360: Optional[Layout360] = None
+        layout_360: Layout360 | None = None
         if is_360:
             layout_360 = "dual_fisheye_sbs"
 
         meta_dict = {k.lower(): v for k, v in container.metadata.items()}
         ct = meta_dict.get("creation_time")
-        captured_at: Optional[str] = None
+        captured_at: str | None = None
         if isinstance(ct, str) and ct.strip():
             # Normalize "2026-12-04T11:44:53.000000Z" -> "2026-12-04T11:44:53Z"
             captured_at = re.sub(r"\.\d+Z$", "Z", ct.strip())
         else:
             captured_at = _filename_timestamp_fallback(path)
 
-        gps: Optional[list[float]] = None
+        gps: list[float] | None = None
         for loc_key in ("location", "com.apple.quicktime.location.iso6709", "location-eng"):
             if loc_key in meta_dict:
                 gps = _parse_iso6709(str(meta_dict[loc_key]))
@@ -291,8 +291,8 @@ def sample_video_frames(
             s0.thread_type = "AUTO"
             s1.thread_type = "AUTO"
             next_t = 0.0
-            pending_f0: Optional[tuple[float, np.ndarray]] = None
-            pending_f1: Optional[tuple[float, np.ndarray]] = None
+            pending_f0: tuple[float, np.ndarray] | None = None
+            pending_f1: tuple[float, np.ndarray] | None = None
 
             for packet in container.demux(s0, s1):
                 for frame in packet.decode():
@@ -307,13 +307,12 @@ def sample_video_frames(
                     else:
                         pending_f1 = (t, rgb)
 
-                    if pending_f0 is not None and pending_f1 is not None:
-                        if abs(pending_f0[0] - pending_f1[0]) <= 0.15:
-                            combined = np.hstack([pending_f0[1], pending_f1[1]])
-                            yield (round(pending_f0[0], 2), combined)
-                            next_t = pending_f0[0] + interval
-                            pending_f0 = None
-                            pending_f1 = None
+                    if pending_f0 is not None and pending_f1 is not None and abs(pending_f0[0] - pending_f1[0]) <= 0.15:
+                        combined = np.hstack([pending_f0[1], pending_f1[1]])
+                        yield (round(pending_f0[0], 2), combined)
+                        next_t = pending_f0[0] + interval
+                        pending_f0 = None
+                        pending_f1 = None
         else:
             s0 = v_streams[0]
             s0.thread_type = "AUTO"
@@ -357,7 +356,7 @@ def sample_video_frames(
                     next_t = t + interval
 
 
-def extract_audio_mono_16k(path: Path) -> Optional[np.ndarray]:
+def extract_audio_mono_16k(path: Path) -> np.ndarray | None:
     """Decode audio track to a 16kHz mono float32 numpy array via PyAV."""
     with av.open(str(path)) as container:
         a_streams = [s for s in container.streams if s.type == "audio"]

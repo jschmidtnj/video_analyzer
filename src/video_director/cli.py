@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from typing import Optional
 
 import typer
 from dotenv import load_dotenv
@@ -33,9 +32,11 @@ console = Console()
 
 @app.command("build-catalog")
 def cmd_build_catalog(
-    media_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Folder containing *_analysis.json files."),
+    media_dir: Path = typer.Argument(
+        ..., exists=True, file_okay=False, help="Folder containing *_analysis.json files."
+    ),
     output: Path = typer.Option(Path("catalog.json"), "--output", "-o", help="Output full catalog JSON path."),
-    index_output: Optional[Path] = typer.Option(
+    index_output: Path | None = typer.Option(
         None,
         "--index-output",
         help="Optional compact index JSON path (defaults to '<output_stem>_index.json').",
@@ -60,7 +61,9 @@ def cmd_build_catalog(
 def cmd_search_catalog(
     catalog_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to full catalog.json."),
     query: str = typer.Option("", "--query", "-q", help="Space-separated keywords to match."),
-    media_type: str = typer.Option("", "--type", "-t", help="Optional media_type filter (video_360, video_flat, photo_360, photo_flat)."),
+    media_type: str = typer.Option(
+        "", "--type", "-t", help="Optional media_type filter (video_360, video_flat, photo_360, photo_flat)."
+    ),
     min_sharpness: float = typer.Option(0.0, "--min-sharpness", min=0.0, max=1.0, help="Minimum segment sharpness."),
     limit: int = typer.Option(25, "--limit", "-n", min=1, help="Max results to print."),
 ) -> None:
@@ -92,10 +95,12 @@ def cmd_inspect_clips(
 
 @app.command("plan-edit")
 def cmd_plan_edit(
-    media_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Folder containing *_analysis.json files."),
+    media_dir: Path = typer.Argument(
+        ..., exists=True, file_okay=False, help="Folder containing *_analysis.json files."
+    ),
     prompt: str = typer.Option(..., "--prompt", "-p", help="Creative brief for the Director Agent."),
     output: Path = typer.Option(Path("edit_plan.json"), "--output", "-o", help="Output edit_plan.json path."),
-    catalog_path: Optional[Path] = typer.Option(None, "--catalog", help="Optional pre-built catalog.json path."),
+    catalog_path: Path | None = typer.Option(None, "--catalog", help="Optional pre-built catalog.json path."),
     duration: int = typer.Option(120, "--duration", "-d", min=10, help="Target total video duration in seconds."),
     aspect_ratio: str = typer.Option("16:9", "--aspect-ratio", "-a", help="Output aspect ratio (16:9, 9:16, 1:1)."),
     project_name: str = typer.Option("video_recap", "--name", help="Short project name."),
@@ -110,8 +115,12 @@ def cmd_plan_edit(
         "--runner",
         help="Agent runner: 'cli' (Antigravity CLI `agy` via subscription, default) or 'sdk' (Python SDK via GEMINI_API_KEY).",
     ),
-    previews_dir: Optional[Path] = typer.Option(None, "--previews-dir", help="Directory for visual QA previews."),
-    preview_qa: bool = typer.Option(True, "--preview-qa/--no-preview-qa", help="Render contact_sheet.jpg and let the agent visually inspect & refine framing."),
+    previews_dir: Path | None = typer.Option(None, "--previews-dir", help="Directory for visual QA previews."),
+    preview_qa: bool = typer.Option(
+        True,
+        "--preview-qa/--no-preview-qa",
+        help="Render contact_sheet.jpg and let the agent visually inspect & refine framing.",
+    ),
 ) -> None:
     """Run the Director Agent via the official Google Antigravity Python SDK to generate edit_plan.json."""
     load_dotenv()
@@ -160,9 +169,13 @@ def cmd_plan_edit(
 @app.command("refine-edit")
 def cmd_refine_edit(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Existing edit_plan.json to refine."),
-    catalog_path: Path = typer.Option(..., "--catalog", "-c", exists=True, dir_okay=False, help="Path to full catalog.json."),
+    catalog_path: Path = typer.Option(
+        ..., "--catalog", "-c", exists=True, dir_okay=False, help="Path to full catalog.json."
+    ),
     feedback: str = typer.Option(..., "--feedback", "-f", help="Natural-language edit feedback."),
-    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Optional output path (defaults to updating plan_path in place)."),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Optional output path (defaults to updating plan_path in place)."
+    ),
     model: str = typer.Option(DEFAULT_DIRECTOR_MODEL, "--model", help="Director model name (default: gemini-4-neon)."),
     thinking_level: str = typer.Option(
         DEFAULT_THINKING_LEVEL,
@@ -174,8 +187,10 @@ def cmd_refine_edit(
         "--runner",
         help="Agent runner: 'cli' (Antigravity CLI `agy` via subscription, default) or 'sdk' (Python SDK via GEMINI_API_KEY).",
     ),
-    previews_dir: Optional[Path] = typer.Option(None, "--previews-dir", help="Directory for visual QA previews."),
-    preview_qa: bool = typer.Option(True, "--preview-qa/--no-preview-qa", help="Re-render contact sheets and let the agent inspect changes."),
+    previews_dir: Path | None = typer.Option(None, "--previews-dir", help="Directory for visual QA previews."),
+    preview_qa: bool = typer.Option(
+        True, "--preview-qa/--no-preview-qa", help="Re-render contact sheets and let the agent inspect changes."
+    ),
 ) -> None:
     """Iteratively refine an existing edit_plan.json using the Antigravity Director Agent."""
     load_dotenv()
@@ -240,10 +255,16 @@ def cmd_validate_plan(
 @app.command("preview-edit")
 def cmd_preview_edit(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
-    output_dir: Path = typer.Option(Path("previews"), "--output-dir", "-o", help="Directory for preview JPEGs and rough-cut video."),
+    output_dir: Path = typer.Option(
+        Path("previews"), "--output-dir", "-o", help="Directory for preview JPEGs and rough-cut video."
+    ),
     width: int = typer.Option(640, "--width", "-w", min=160, help="Preview JPEG width in pixels."),
-    video: bool = typer.Option(False, "--video", help="Also render a fast 480p stitched rough_cut.mp4 directly from .lrv proxies."),
-    video_width: int = typer.Option(854, "--video-width", min=320, help="Rough-cut video width in pixels (default 854 = 480p 16:9)."),
+    video: bool = typer.Option(
+        False, "--video", help="Also render a fast 480p stitched rough_cut.mp4 directly from .lrv proxies."
+    ),
+    video_width: int = typer.Option(
+        854, "--video-width", min=320, help="Rough-cut video width in pixels (default 854 = 480p 16:9)."
+    ),
 ) -> None:
     """Render fast reframed JPEG previews + contact sheets (and optional .lrv rough-cut MP4)."""
     from video_director.preview import render_previews, render_proxy_rough_cut
@@ -287,13 +308,13 @@ def cmd_export_clips(
         min=0,
         help="Equirectangular width for insta360-rs (0 = native full resolution for highest quality; e.g. 5760 for faster exports).",
     ),
-    resolution: Optional[str] = typer.Option(
+    resolution: str | None = typer.Option(
         None,
         "--resolution",
         "-r",
         help="Output resolution preset: 720p, 1080p, 1440p, or 4k (defaults to the edit plan's resolution, 1080p).",
     ),
-    cache_dir: Optional[Path] = typer.Option(None, "--cache-dir", help="Cache directory for stitched equirectangulars."),
+    cache_dir: Path | None = typer.Option(None, "--cache-dir", help="Cache directory for stitched equirectangulars."),
     stitch: bool = typer.Option(False, "--stitch", help="Also concatenate all exported clips into one stitched MP4."),
     skip_existing: bool = typer.Option(
         True,
@@ -308,11 +329,14 @@ def cmd_export_clips(
         max=8,
         help="Number of concurrent clip export workers (default 3 overlaps Metal GPU + CPU/VideoToolbox).",
     ),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Print commands & generate manifest/storyboard without rendering."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print commands & generate manifest/storyboard without rendering."
+    ),
 ) -> None:
     """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the editor export data bundle."""
-    from video_director.exporter import Insta360RsStitcher, export_editor_bundle
+    from video_director.exporter import export_editor_bundle
     from video_director.schemas import resolve_resolution
+    from video_director.stitcher import Insta360RsStitcher
 
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
     res_override = None

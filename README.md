@@ -100,22 +100,37 @@ cargo install --git https://github.com/jschmidtnj/insta360-rs \
 Keep each project's artifacts under `runs/<project>/` (gitignored):
 
 ```bash
-# 1. Compile all *_analysis.json files into a compact chronological catalog
+# 1. Compile all *_analysis.json files into a compact 2-tier catalog (catalog.json + catalog_index.json)
 poetry run video-director build-catalog <media_dir> -o runs/<project>/catalog.json
 
-# 2. Plan the edit with the Antigravity Director Agent
+# (Optional) Search or inspect shortlisted clips directly
+poetry run video-director search-catalog runs/<project>/catalog.json --query "ocean" --min-sharpness 0.7
+poetry run video-director inspect-clips runs/<project>/catalog.json VID_001.insv VID_002.insv
+
+# 2. Plan the edit with the Antigravity Director Agent (defaults to `agy` CLI + Preview QA)
 poetry run video-director plan-edit <media_dir> \
   --catalog runs/<project>/catalog.json \
-  --prompt "Create a 2-minute upbeat travel highlight reel" \
-  --name <project> \
+  --prompt "Create a 5-minute chronological travel highlight reel" \
+  --duration 300 --name <project> \
   -o runs/<project>/edit_plan.json
 
-# 3. Validate the plan and render fast .lrv proxy previews to check framing
+# 3. Validate, render contact sheets + fast 480p .lrv rough cut, and refine if needed
 poetry run video-director validate-plan runs/<project>/edit_plan.json
-poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<project>/previews/
+poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<project>/previews/ --video
+poetry run video-director refine-edit runs/<project>/edit_plan.json \
+  --catalog runs/<project>/catalog.json --feedback "Tighten pacing on chapter 2"
 
-# 4. Final GPU-accelerated export (insta360-rs FlowState + FFmpeg v360 + VideoToolbox)
-poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/
+# 4. Final GPU-accelerated export (direction-lock + optical-flow + FFmpeg v360 + VideoToolbox)
+# Defaults to 1080p highest quality; supports --resolution 720p|1080p|1440p|4k and --stitch
+poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
 ```
 
-The export folder contains numbered `.mp4` clips, `manifest.json`, and `storyboard.md` (editor export data) ready to import into any video editor.
+The export folder contains numbered `.mp4` clips, `manifest.json`, `storyboard.md` (editor export data), and (with `--stitch`) `<project>_stitched.mp4`.
+
+## Development & CI
+
+```bash
+poetry run ruff check src tests
+poetry run ruff format --check src tests
+poetry run pytest -q
+```

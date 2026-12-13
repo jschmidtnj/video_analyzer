@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
 
 import av
 import cv2
@@ -42,11 +42,9 @@ def extract_video_frame(video_path: Path, timestamp_sec: float) -> np.ndarray:
         stream = container.streams.video[0]
         if timestamp_sec > 0 and stream.time_base is not None:
             pts = int(timestamp_sec / float(stream.time_base))
-            try:
+            with contextlib.suppress(av.AVError):
                 container.seek(pts, stream=stream, backward=True)
-            except av.AVError:
-                pass
-        chosen: Optional[np.ndarray] = None
+        chosen: np.ndarray | None = None
         for frame in container.decode(stream):
             t = float(frame.time) if frame.time is not None else 0.0
             chosen = frame.to_ndarray(format="bgr24")
@@ -144,7 +142,9 @@ def render_previews(
 
         kf_start = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
         if scene.media_type in ("video_360", "video_flat"):
-            frame_start = extract_video_frame(media_path, scene.start + min(kf_start.t, max(0.0, scene.duration * 0.25)))
+            frame_start = extract_video_frame(
+                media_path, scene.start + min(kf_start.t, max(0.0, scene.duration * 0.25))
+            )
         else:
             frame_start = load_photo_bgr(media_path)
 
@@ -164,7 +164,9 @@ def render_previews(
                 rendered_end = project_view(
                     frame_end,
                     layout=infer_layout_360(frame_end),
-                    view=ViewSpec(name=f"{scene.id}_end", yaw_deg=kf_end.yaw, pitch_deg=kf_end.pitch, fov_deg=kf_end.fov),
+                    view=ViewSpec(
+                        name=f"{scene.id}_end", yaw_deg=kf_end.yaw, pitch_deg=kf_end.pitch, fov_deg=kf_end.fov
+                    ),
                     out_w=width,
                     out_h=out_h,
                 )
@@ -269,7 +271,16 @@ def render_proxy_rough_cut(
                         if scene.media_type == "photo_360"
                         else cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
                     )
-                    cv2.putText(rendered, f"#{idx:02d} {scene.id}", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+                    cv2.putText(
+                        rendered,
+                        f"#{idx:02d} {scene.id}",
+                        (12, 28),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (255, 255, 255),
+                        2,
+                        cv2.LINE_AA,
+                    )
                     raw_bytes = rendered.tobytes()
                     for _ in range(n_frames):
                         proc.stdin.write(raw_bytes)
@@ -279,10 +290,8 @@ def render_proxy_rough_cut(
                     stream = container.streams.video[0]
                     if scene.start > 0 and stream.time_base is not None:
                         pts = int(scene.start / float(stream.time_base))
-                        try:
+                        with contextlib.suppress(av.AVError):
                             container.seek(pts, stream=stream, backward=True)
-                        except av.AVError:
-                            pass
                     next_target_t = scene.start
                     step = 1.0 / fps
                     emitted = 0
@@ -302,14 +311,25 @@ def render_proxy_rough_cut(
                                 else project_view(
                                     src_bgr,
                                     layout=layout,
-                                    view=ViewSpec(name=scene.id, yaw_deg=pose.yaw, pitch_deg=pose.pitch, fov_deg=pose.fov),
+                                    view=ViewSpec(
+                                        name=scene.id, yaw_deg=pose.yaw, pitch_deg=pose.pitch, fov_deg=pose.fov
+                                    ),
                                     out_w=out_w,
                                     out_h=out_h,
                                 )
                             )
                         else:
                             rendered = cv2.resize(src_bgr, (out_w, out_h), interpolation=cv2.INTER_AREA)
-                        cv2.putText(rendered, f"#{idx:02d} {scene.id}", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+                        cv2.putText(
+                            rendered,
+                            f"#{idx:02d} {scene.id}",
+                            (12, 28),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7,
+                            (255, 255, 255),
+                            2,
+                            cv2.LINE_AA,
+                        )
                         proc.stdin.write(rendered.tobytes())
                         emitted += 1
                         next_target_t += step

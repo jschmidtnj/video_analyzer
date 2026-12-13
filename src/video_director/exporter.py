@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
-import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
 
 import av
 import cv2
@@ -19,52 +19,29 @@ import numpy as np
 
 from video_analyzer.projection import ViewSpec, project_view
 from video_director.framing import (
-    apply_headroom_bias,
     has_animated_keyframes,
     infer_layout_360,
     interpolate_camera_pose,
     load_export_hints,
     project_equirect_fast,
     resolve_scene_keyframes,
-    synthesize_tracking_keyframes,
 )
-from video_director.preview import (
-    load_photo_bgr,
-    render_previews,
-    render_proxy_rough_cut,
-)
+from video_director.preview import load_photo_bgr
 from video_director.preview import safe_slug as _safe_slug
 from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
+from video_director.stitcher import Insta360RsStitcher, resolve_binary
 
 __all__ = [
     "ExportResult",
     "Insta360RsStitcher",
-    "apply_headroom_bias",
     "build_ffmpeg_clip_command",
     "build_ffmpeg_concat_command",
     "build_ffmpeg_v360_filter",
     "build_ffmpeg_xfade_command",
     "export_editor_bundle",
-    "has_animated_keyframes",
-    "interpolate_camera_pose",
-    "load_export_hints",
-    "project_equirect_fast",
     "render_editor_storyboard",
-    "render_previews",
-    "render_proxy_rough_cut",
-    "synthesize_tracking_keyframes",
+    "render_ken_burns_frame",
 ]
-
-
-def _resolve_binary(name: str, fallback_dirs: tuple[Path, ...] = ()) -> Optional[str]:
-    found = shutil.which(name)
-    if found:
-        return found
-    for d in fallback_dirs:
-        candidate = d / name
-        if candidate.exists() and candidate.is_file():
-            return str(candidate)
-    return None
 
 
 def _encode_args(video_codec: str, resolution: tuple[int, int] = (1920, 1080)) -> list[str]:
@@ -96,125 +73,6 @@ def _run_ffmpeg_with_fallback(
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr)
     return cmd
-
-
-@dataclass
-class Insta360RsStitcher:
-    """Wrapper around `insta360-rs export-video` with interval trimming & caching."""
-
-    binary: str = "insta360-rs"
-    stabilization: str = "direction-lock"
-    rolling_shutter: str = "auto"
-    stitching_optimization: str = "optical-flow"
-    backend: str = "auto"
-    audio: str = "copy"
-    width: Optional[int] = None
-    extra_args: tuple[str, ...] = ()
-
-    def resolve_binary(self) -> Optional[str]:
-        return _resolve_binary(
-            self.binary,
-            fallback_dirs=(Path.home() / ".cargo" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")),
-        )
-
-    def build_command(
-        self,
-        source_insv: Path,
-        output_equirect: Path,
-        start: Optional[float] = None,
-        duration: Optional[float] = None,
-        binary_path: Optional[str] = None,
-        stabilization: Optional[str] = None,
-        rolling_shutter: Optional[str] = None,
-    ) -> list[str]:
-        stab = stabilization if stabilization is not None else self.stabilization
-        rs = rolling_shutter if rolling_shutter is not None else ("off" if stab == "off" else self.rolling_shutter)
-        cmd = [
-            binary_path or self.binary,
-            "export-video",
-            "--backend",
-            self.backend,
-            "--audio",
-            self.audio,
-            "--stabilization",
-            stab,
-            "--rolling-shutter",
-            rs,
-            "--stitching-optimization",
-            self.stitching_optimization,
-        ]
-        if self.width is not None:
-            cmd.extend(["--width", str(self.width)])
-        if start is not None:
-            cmd.extend(["--start", f"{start:.3f}"])
-        if duration is not None:
-            cmd.extend(["--duration", f"{duration:.3f}"])
-        cmd.extend(self.extra_args)
-        cmd.extend([str(source_insv), str(output_equirect)])
-        return cmd
-
-    def ensure_stitched(
-        self,
-        source_insv: Path,
-        cache_dir: Path,
-        start: Optional[float] = None,
-        duration: Optional[float] = None,
-        dry_run: bool = False,
-    ) -> tuple[Path, Optional[list[str]], bool]:
-        """Return (stitched_path, cmd, fell_back_to_unstabilized)."""
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        suffix = f"_{start:.2f}_{duration:.2f}" if (start is not None and duration is not None) else ""
-        mode_tag = f"_{self.stabilization}_{self.stitching_optimization}"
-        if self.width is not None:
-            mode_tag += f"_w{self.width}"
-        cached = cache_dir / f"{source_insv.stem}{suffix}{mode_tag}_equirect.mp4"
-        fallback_marker = Path(f"{cached}.unstabilized")
-        if cached.exists():
-            return cached, None, fallback_marker.exists()
-        if not dry_run:
-            Path(f"{cached}.insta360-rs-part").unlink(missing_ok=True)
-
-        resolved = self.resolve_binary()
-        if not dry_run and resolved is None:
-            raise RuntimeError(
-                f"`{self.binary}` not found on PATH or ~/.cargo/bin. "
-                "See README.md for installation instructions "
-                f"(or place a pre-stitched equirectangular file at `{cached}`)."
-            )
-
-        cmd = self.build_command(
-            source_insv,
-            cached,
-            start=start,
-            duration=duration,
-            binary_path=resolved or self.binary,
-        )
-        if dry_run:
-            return cached, cmd, False
-
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            err_text = (proc.stderr or "") + "\n" + (proc.stdout or "")
-            if self.stabilization != "off" and (
-                "no qualified raw IMU profile" in err_text
-                or "cannot initialize gravity" in err_text
-                or "gravity" in err_text.lower()
-            ):
-                Path(f"{cached}.insta360-rs-part").unlink(missing_ok=True)
-                fallback_cmd = self.build_command(
-                    source_insv,
-                    cached,
-                    start=start,
-                    duration=duration,
-                    binary_path=resolved or self.binary,
-                    stabilization="off",
-                    rolling_shutter="off",
-                )
-                subprocess.run(fallback_cmd, check=True)
-                fallback_marker.write_text("1", encoding="utf-8")
-                return cached, fallback_cmd, True
-            raise subprocess.CalledProcessError(proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr)
-        return cached, cmd, False
 
 
 def build_ffmpeg_v360_filter(
@@ -264,45 +122,83 @@ def build_ffmpeg_clip_command(
         cmd = [ffmpeg_bin, "-y"]
         if not pre_trimmed:
             cmd.extend(["-ss", f"{scene.start:.3f}", "-to", f"{scene.end:.3f}"])
-        cmd.extend([
-            "-i", str(input_path),
-            "-vf", vf,
-            "-r", f"{fps:.3f}",
-            *enc,
-            "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart",
-            str(output_path),
-        ])
+        cmd.extend(
+            [
+                "-i",
+                str(input_path),
+                "-vf",
+                vf,
+                "-r",
+                f"{fps:.3f}",
+                *enc,
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
+        )
         return cmd
 
     scale_pad = (
-        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
     )
     if scene.media_type == "video_flat":
         return [
-            ffmpeg_bin, "-y",
-            "-ss", f"{scene.start:.3f}", "-to", f"{scene.end:.3f}",
-            "-i", str(input_path),
-            "-vf", scale_pad,
-            "-r", f"{fps:.3f}",
+            ffmpeg_bin,
+            "-y",
+            "-ss",
+            f"{scene.start:.3f}",
+            "-to",
+            f"{scene.end:.3f}",
+            "-i",
+            str(input_path),
+            "-vf",
+            scale_pad,
+            "-r",
+            f"{fps:.3f}",
             *enc,
-            "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
             str(output_path),
         ]
 
-    vf = build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg) if scene.media_type == "photo_360" else scale_pad
+    vf = (
+        build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg) if scene.media_type == "photo_360" else scale_pad
+    )
     return [
-        ffmpeg_bin, "-y",
-        "-loop", "1", "-t", f"{scene.duration:.3f}", "-i", str(input_path),
-        "-f", "lavfi", "-t", f"{scene.duration:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
-        "-vf", vf,
-        "-r", f"{fps:.3f}",
+        ffmpeg_bin,
+        "-y",
+        "-loop",
+        "1",
+        "-t",
+        f"{scene.duration:.3f}",
+        "-i",
+        str(input_path),
+        "-f",
+        "lavfi",
+        "-t",
+        f"{scene.duration:.3f}",
+        "-i",
+        "anullsrc=r=48000:cl=stereo",
+        "-vf",
+        vf,
+        "-r",
+        f"{fps:.3f}",
         *enc,
-        "-c:a", "aac", "-b:a", "192k",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
         "-shortest",
-        "-movflags", "+faststart",
+        "-movflags",
+        "+faststart",
         str(output_path),
     ]
 
@@ -363,14 +259,38 @@ def _export_animated_photo_clip(
 
     def _pipe_cmd(codec: str) -> list[str]:
         return [
-            ffmpeg_bin, "-y",
-            "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{width}x{height}", "-r", f"{fps:.3f}", "-i", "pipe:0",
-            "-f", "lavfi", "-t", f"{scene.duration:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
-            "-map", "0:v:0", "-map", "1:a:0",
+            ffmpeg_bin,
+            "-y",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{width}x{height}",
+            "-r",
+            f"{fps:.3f}",
+            "-i",
+            "pipe:0",
+            "-f",
+            "lavfi",
+            "-t",
+            f"{scene.duration:.3f}",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
             *_encode_args(codec, resolution),
-            "-c:a", "aac", "-b:a", "192k",
-            "-shortest", "-movflags", "+faststart",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-shortest",
+            "-movflags",
+            "+faststart",
             str(output_path),
         ]
 
@@ -428,24 +348,48 @@ def _export_animated_360_clip(
 
     def _pipe_cmd(codec: str) -> list[str]:
         cmd = [
-            ffmpeg_bin, "-y",
-            "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{width}x{height}", "-r", f"{fps:.3f}", "-i", "pipe:0",
+            ffmpeg_bin,
+            "-y",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{width}x{height}",
+            "-r",
+            f"{fps:.3f}",
+            "-i",
+            "pipe:0",
         ]
         if not pre_trimmed:
             cmd.extend(["-ss", f"{scene.start:.3f}", "-to", f"{scene.end:.3f}"])
-        cmd.extend([
-            "-i", str(equirect_path),
-            "-map", "0:v:0", "-map", "1:a:0?",
-        ])
+        cmd.extend(
+            [
+                "-i",
+                str(equirect_path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0?",
+            ]
+        )
         if deshake:
             cmd.extend(["-vf", "deshake=rx=16:ry=16:edge=mirror"])
-        cmd.extend([
-            *_encode_args(codec, resolution),
-            "-c:a", "aac", "-b:a", "192k",
-            "-shortest", "-movflags", "+faststart",
-            str(output_path),
-        ])
+        cmd.extend(
+            [
+                *_encode_args(codec, resolution),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-shortest",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
+        )
         return cmd
 
     def _run_with_codec(codec: str) -> tuple[int, list[str], str]:
@@ -457,11 +401,9 @@ def _export_animated_360_clip(
                 stream = container.streams.video[0]
                 if not pre_trimmed and scene.start > 0 and stream.time_base is not None:
                     pts = int(scene.start / float(stream.time_base))
-                    try:
+                    with contextlib.suppress(av.AVError):
                         container.seek(pts, stream=stream, backward=True)
-                    except av.AVError:
-                        pass
-                base_t: Optional[float] = None
+                base_t: float | None = None
                 for frame in container.decode(stream):
                     ft = float(frame.time) if frame.time is not None else 0.0
                     if not pre_trimmed:
@@ -528,8 +470,13 @@ def build_ffmpeg_xfade_command(
         cmd.extend(["-i", str(p)])
 
     actual_durs = [_probe_video_duration(p, sc.duration) for p, sc in zip(clip_paths, scenes)]
-    v_filters = [f"[{i}:v]fps={fps:.3f},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v{i}]" for i in range(len(clip_paths))]
-    a_filters = [f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]" for i in range(len(clip_paths))]
+    v_filters = [
+        f"[{i}:v]fps={fps:.3f},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v{i}]" for i in range(len(clip_paths))
+    ]
+    a_filters = [
+        f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]"
+        for i in range(len(clip_paths))
+    ]
 
     cur_v, cur_a = "v0", "a0"
     running_dur = actual_durs[0]
@@ -542,20 +489,32 @@ def build_ffmpeg_xfade_command(
             dur = min(transition_sec, max(0.1, actual_durs[i - 1] * 0.25), max(0.1, actual_durs[i] * 0.25))
         offset = max(0.0, running_dur - dur - 0.02)
         next_v, next_a = f"xv{i}", f"xa{i}"
-        v_filters.append(f"[{cur_v}][v{i}]xfade=transition={xfade_name}:duration={dur:.3f}:offset={offset:.3f}[{next_v}]")
+        v_filters.append(
+            f"[{cur_v}][v{i}]xfade=transition={xfade_name}:duration={dur:.3f}:offset={offset:.3f}[{next_v}]"
+        )
         a_filters.append(f"[{cur_a}][a{i}]acrossfade=d={dur:.3f}[{next_a}]")
         cur_v, cur_a = next_v, next_a
         running_dur = offset + actual_durs[i]
 
     a_filters.append(f"[{cur_a}]loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
-    cmd.extend([
-        "-filter_complex", ";".join(v_filters + a_filters),
-        "-map", f"[{cur_v}]", "-map", "[aout]",
-        *_encode_args(video_codec, resolution),
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        str(output_path),
-    ])
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(v_filters + a_filters),
+            "-map",
+            f"[{cur_v}]",
+            "-map",
+            "[aout]",
+            *_encode_args(video_codec, resolution),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ]
+    )
     return cmd
 
 
@@ -566,16 +525,27 @@ def build_ffmpeg_concat_command(
 ) -> list[str]:
     """Build an FFmpeg concat command to stitch exported clips into one final MP4."""
     return [
-        ffmpeg_bin, "-y",
-        "-f", "concat", "-safe", "0", "-i", str(concat_list_path),
-        "-c", "copy", "-movflags", "+faststart",
+        ffmpeg_bin,
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(concat_list_path),
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
         str(output_path),
     ]
 
 
 def render_editor_storyboard(plan: EditPlan, exported_files: list[str]) -> str:
     """Generate a copy-paste Markdown storyboard for assembling the project in a video editor."""
-    res_str = f"{plan.aspect_ratio} ({plan.resolution[0]}x{plan.resolution[1]})" if plan.resolution else plan.aspect_ratio
+    res_str = (
+        f"{plan.aspect_ratio} ({plan.resolution[0]}x{plan.resolution[1]})" if plan.resolution else plan.aspect_ratio
+    )
     lines = [
         f"# Editor Storyboard: {plan.project_name}",
         "",
@@ -587,18 +557,20 @@ def render_editor_storyboard(plan: EditPlan, exported_files: list[str]) -> str:
     if plan.prompt:
         lines.append(f"- **Creative Brief:** {plan.prompt}")
 
-    lines.extend([
-        "",
-        "## Import Checklist",
-        "1. Import this export folder into your video editor.",
-        "2. Drag the numbered `.mp4` clips onto the timeline in order (`01_...` through the last clip).",
-        "3. Paste any scene titles, captions, or voiceover scripts from the table below.",
-        "",
-        "## Scenes",
-        "",
-        "| # | File | Duration | Transition | Title | Caption / Voiceover |",
-        "|---:|---|---:|---|---|---|",
-    ])
+    lines.extend(
+        [
+            "",
+            "## Import Checklist",
+            "1. Import this export folder into your video editor.",
+            "2. Drag the numbered `.mp4` clips onto the timeline in order (`01_...` through the last clip).",
+            "3. Paste any scene titles, captions, or voiceover scripts from the table below.",
+            "",
+            "## Scenes",
+            "",
+            "| # | File | Duration | Transition | Title | Caption / Voiceover |",
+            "|---:|---|---:|---|---|---|",
+        ]
+    )
 
     for idx, (scene, filename) in enumerate(zip(plan.scenes, exported_files), start=1):
         parts = []
@@ -622,20 +594,20 @@ class ExportResult:
     manifest_path: Path
     storyboard_path: Path
     commands: list[list[str]]
-    stitched_path: Optional[Path] = None
+    stitched_path: Path | None = None
 
 
 def export_editor_bundle(
     plan: EditPlan,
     output_dir: Path,
-    stitcher: Optional[Insta360RsStitcher] = None,
+    stitcher: Insta360RsStitcher | None = None,
     ffmpeg_bin: str = "ffmpeg",
     video_codec: str = "h264_videotoolbox",
-    cache_dir: Optional[Path] = None,
+    cache_dir: Path | None = None,
     stitch_final: bool = False,
     skip_existing: bool = True,
     workers: int = 2,
-    resolution_override: Optional[tuple[int, int]] = None,
+    resolution_override: tuple[int, int] | None = None,
     dry_run: bool = False,
 ) -> ExportResult:
     """Export all planned scenes to numbered editor-ready MP4s + manifest + storyboard."""
@@ -646,7 +618,7 @@ def export_editor_bundle(
     stitcher = stitcher or Insta360RsStitcher()
     res = resolution_override or plan.resolution or (1920, 1080)
 
-    resolved_ffmpeg = _resolve_binary(ffmpeg_bin, fallback_dirs=(Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
+    resolved_ffmpeg = resolve_binary(ffmpeg_bin, fallback_dirs=(Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
     if not dry_run and resolved_ffmpeg is None:
         raise RuntimeError(f"`{ffmpeg_bin}` not found on PATH. Install it with `brew install ffmpeg`.")
     ffmpeg_exe = resolved_ffmpeg or ffmpeg_bin
@@ -736,7 +708,9 @@ def export_editor_bundle(
             return out_path, out_name, _scene_meta(idx, scene, out_name, skipped=True), scene_cmds
 
         t0 = time.monotonic()
-        _log(f"[export {idx:02d}/{total_scenes}] Starting {out_name} ({scene.source_file} {scene.start:.1f}-{scene.end:.1f}s)")
+        _log(
+            f"[export {idx:02d}/{total_scenes}] Starting {out_name} ({scene.source_file} {scene.start:.1f}-{scene.end:.1f}s)"
+        )
 
         hints = load_export_hints(scene, source_root)
         ffmpeg_input = src
@@ -832,6 +806,7 @@ def export_editor_bundle(
                 )
             )
         else:
+
             def _build_clip(codec: str) -> list[str]:
                 return build_ffmpeg_clip_command(
                     scene=effective_scene,
@@ -870,15 +845,16 @@ def export_editor_bundle(
         manifest_scenes.append(meta)
         commands.extend(scene_cmds)
 
-    stitched_path: Optional[Path] = None
+    stitched_path: Path | None = None
     if stitch_final and clip_paths:
         stitched_path = output_dir / f"{_safe_slug(plan.project_name)}_stitched.mp4"
-        uses_xfade = len(clip_paths) > 1 and any(
-            sc.transition in ("crossfade", "fade_black") for sc in plan.scenes[1:]
-        )
+        uses_xfade = len(clip_paths) > 1 and any(sc.transition in ("crossfade", "fade_black") for sc in plan.scenes[1:])
         t_stitch = time.monotonic()
-        _log(f"[stitch] Stitching {len(clip_paths)} clips ({'xfade' if uses_xfade else 'concat'}) -> {stitched_path.name}")
+        _log(
+            f"[stitch] Stitching {len(clip_paths)} clips ({'xfade' if uses_xfade else 'concat'}) -> {stitched_path.name}"
+        )
         if uses_xfade:
+
             def _build_xfade(codec: str) -> list[str]:
                 return build_ffmpeg_xfade_command(
                     clip_paths=clip_paths,

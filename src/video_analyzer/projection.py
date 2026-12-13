@@ -186,9 +186,7 @@ def bbox_to_spherical(
 
     pts_u = np.array([cx, x1, x2, cx, cx], dtype=np.float32)
     pts_v = np.array([cy, cy, cy, y1, y2], dtype=np.float32)
-    wx, wy, wz = _pixel_to_world_rays(
-        pts_u, pts_v, tile_w, tile_h, view.yaw_deg, view.pitch_deg, view.fov_deg
-    )
+    wx, wy, wz = _pixel_to_world_rays(pts_u, pts_v, tile_w, tile_h, view.yaw_deg, view.pitch_deg, view.fov_deg)
 
     yaw_deg = float(np.rad2deg(np.arctan2(wx[0], wz[0])))
     pitch_deg = float(np.rad2deg(np.arcsin(np.clip(wy[0], -1.0, 1.0))))

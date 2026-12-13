@@ -172,9 +172,7 @@ def test_pipeline_flat_photo_with_mocked_yolo_and_vlm(tmp_path: Path):
     pipeline = MediaAnalyzerPipeline(cfg)
 
     pipeline.yolo = MagicMock()
-    pipeline.yolo.detect_flat.return_value = [
-        DetectedObject(label="person", bbox=[0.2, 0.2, 0.4, 0.8], confidence=0.9)
-    ]
+    pipeline.yolo.detect_flat.return_value = [DetectedObject(label="person", bbox=[0.2, 0.2, 0.4, 0.8], confidence=0.9)]
     pipeline.gemini = MagicMock()
     pipeline.gemini.describe_photo_flat.return_value = VlmPhotoFlat(
         summary="A person standing at sunset.",
@@ -331,7 +329,9 @@ def test_merge_similar_segments_collapses_steady_and_splits_changes():
         _SegmentAccumulator(3, 6.0, 8.0, [0.5], [0.8], 0.8, red, [(6.0, person), (6.0, car)]),
     ]
 
-    merged = merge_similar_segments(accs, transcript_chunks=[], is_360=True, max_segment_sec=24.0, similarity_threshold=0.85)
+    merged = merge_similar_segments(
+        accs, transcript_chunks=[], is_360=True, max_segment_sec=24.0, similarity_threshold=0.85
+    )
     assert len(merged) == 3
     assert (merged[0].start_sec, merged[0].end_sec) == (0.0, 4.0)
     assert (merged[1].start_sec, merged[1].end_sec) == (4.0, 6.0)
@@ -530,10 +530,3 @@ def test_cli_resume_batch_writes_outputs_and_cleans_checkpoint(tmp_path: Path, m
     assert written["file"] == "flower.jpg"
     assert written["captured_at"] == "2026-12-06T12:00:00"
     assert written["activity"] == "nature photography"
-
-
-
-
-
-
-

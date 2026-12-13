@@ -7,8 +7,9 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Literal, Optional
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -121,15 +122,11 @@ def build_director_prompt(
     target_duration_sec: int,
     aspect_ratio: AspectRatio,
     project_name: str,
-    catalog_index_path: Optional[Path] = None,
+    catalog_index_path: Path | None = None,
 ) -> str:
     """Build the task prompt passed to the Antigravity Director Agent."""
     schema_json = json.dumps(EditPlan.model_json_schema(), indent=2)
-    index_line = (
-        f"- **Compact catalog index:** `{catalog_index_path}`\n"
-        if catalog_index_path is not None
-        else ""
-    )
+    index_line = f"- **Compact catalog index:** `{catalog_index_path}`\n" if catalog_index_path is not None else ""
     return (
         f"Create an EditPlan for `{output_plan_path}` using your `search_catalog`, "
         f"`inspect_clips`, and `save_edit_plan` tools.\n\n"
@@ -144,7 +141,7 @@ def build_director_prompt(
     )
 
 
-def _validate_written_plan(output_plan_path: Path, check_files: bool = True) -> tuple[Optional[EditPlan], Optional[str]]:
+def _validate_written_plan(output_plan_path: Path, check_files: bool = True) -> tuple[EditPlan | None, str | None]:
     """Validate *output_plan_path* in Python and return (EditPlan, error_message)."""
     if not output_plan_path.exists():
         return None, f"File `{output_plan_path}` was not saved. Call `save_edit_plan(plan_json)` to write it."
@@ -174,7 +171,7 @@ async def _run_agent_session(
     initial_prompt: str,
     model: str = DEFAULT_DIRECTOR_MODEL,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
-    previews_dir: Optional[Path] = None,
+    previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
     max_validation_retries: int = 2,
     check_files: bool = True,
@@ -193,8 +190,7 @@ async def _run_agent_session(
         from google.antigravity.types import from_file
     except ImportError as exc:
         raise RuntimeError(
-            "The official Antigravity Python SDK is not installed. "
-            "Install it with: `poetry add google-antigravity`."
+            "The official Antigravity Python SDK is not installed. Install it with: `poetry add google-antigravity`."
         ) from exc
 
     catalog = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
@@ -247,7 +243,7 @@ async def _run_agent_session(
                     f"Attached are the paginated contact sheets ({sheet_names}); "
                     f"animated `[PAN]` tiles show Start (left) -> End (right).\n\n"
                     f"Visually inspect every tile for:\n"
-                    f"1. Cropped heads/faces or off-center subjects (lift `pitch`, widen `fov`, or set `track_object: \"person\"`).\n"
+                    f'1. Cropped heads/faces or off-center subjects (lift `pitch`, widen `fov`, or set `track_object: "person"`).\n'
                     f"2. Dark, blurry, obstructed, or visually repetitive shots (adjust trim or swap clip via `search_catalog`/`inspect_clips`).\n\n"
                     f"If any scene needs improvement, call `save_edit_plan(plan_json)` with the updated plan; "
                     f"otherwise confirm the framing looks good."
@@ -268,10 +264,10 @@ async def run_director_agent_async(
     target_duration_sec: int = 120,
     aspect_ratio: AspectRatio = "16:9",
     project_name: str = "video_recap",
-    catalog_index_path: Optional[Path] = None,
+    catalog_index_path: Path | None = None,
     model: str = DEFAULT_DIRECTOR_MODEL,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
-    previews_dir: Optional[Path] = None,
+    previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
     max_validation_retries: int = 2,
     check_files: bool = True,
@@ -305,7 +301,7 @@ def build_agy_cli_command(
     prompt: str,
     model: str = DEFAULT_DIRECTOR_MODEL,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
-    add_dirs: Optional[list[Path]] = None,
+    add_dirs: list[Path] | None = None,
     continue_session: bool = False,
     stream_json: bool = True,
     agy_bin: str = "agy",
@@ -314,18 +310,20 @@ def build_agy_cli_command(
     cmd = [agy_bin]
     if continue_session:
         cmd.append("-c")
-    cmd.extend([
-        "-p",
-        prompt,
-        "--model",
-        model,
-        "--effort",
-        thinking_level.lower(),
-        "--mode",
-        "accept-edits",
-        "--settings",
-        json.dumps({"permissions": {"allow": ["command(poetry run video-director *)"]}}),
-    ])
+    cmd.extend(
+        [
+            "-p",
+            prompt,
+            "--model",
+            model,
+            "--effort",
+            thinking_level.lower(),
+            "--mode",
+            "accept-edits",
+            "--settings",
+            json.dumps({"permissions": {"allow": ["command(poetry run video-director *)"]}}),
+        ]
+    )
     if stream_json:
         cmd.extend(["--output-format", "stream-json"])
     for d in add_dirs or []:
@@ -338,7 +336,7 @@ def _short_log_path(raw_path: object) -> str:
     try:
         cwd_prefix = str(Path.cwd()) + "/"
         if text.startswith(cwd_prefix):
-            return text[len(cwd_prefix):]
+            return text[len(cwd_prefix) :]
     except Exception:
         pass
     return text
@@ -400,7 +398,7 @@ def _format_agy_tool_detail(tool_name: str, tool_info: dict, state: str) -> str:
     return detail
 
 
-def _parse_agy_stream_event(line: str, include_result_body: bool = True) -> tuple[Optional[str], bool]:
+def _parse_agy_stream_event(line: str, include_result_body: bool = True) -> tuple[str | None, bool]:
     """Parse one `agy --output-format stream-json` NDJSON line into `(text, is_inline_delta)`."""
     stripped = line.strip()
     if not stripped:
@@ -485,7 +483,7 @@ def _parse_agy_stream_event(line: str, include_result_body: bool = True) -> tupl
     return None, False
 
 
-def _format_agy_stream_event(line: str) -> Optional[str]:
+def _format_agy_stream_event(line: str) -> str | None:
     """Format a single `agy --output-format stream-json` NDJSON line into concise live progress text."""
     text, _ = _parse_agy_stream_event(line)
     return text
@@ -531,7 +529,7 @@ def _run_agy_cli_session(
     initial_prompt: str,
     model: str = DEFAULT_DIRECTOR_MODEL,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
-    previews_dir: Optional[Path] = None,
+    previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
     max_validation_retries: int = 2,
     check_files: bool = True,
@@ -546,9 +544,7 @@ def _run_agy_cli_session(
                 resolved_agy = str(cand)
                 break
     if resolved_agy is None:
-        raise RuntimeError(
-            f"`{agy_bin}` not found on PATH. Install the Antigravity CLI (`agy`) or use `--runner sdk`."
-        )
+        raise RuntimeError(f"`{agy_bin}` not found on PATH. Install the Antigravity CLI (`agy`) or use `--runner sdk`.")
 
     catalog = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
     source_dir = Path(catalog.source_dir).resolve()
@@ -582,7 +578,9 @@ def _run_agy_cli_session(
                 return plan
             if attempt >= max_validation_retries:
                 raise ValueError(f"Director CLI failed validation after {attempt + 1} attempts:\n{err}")
-            cur_prompt = f"Validation error on `{output_plan_path}`:\n\n{err}\n\nPlease fix and rewrite `{output_plan_path}`."
+            cur_prompt = (
+                f"Validation error on `{output_plan_path}`:\n\n{err}\n\nPlease fix and rewrite `{output_plan_path}`."
+            )
             cont = True
         raise RuntimeError("Unexpected exit from Director CLI validation loop.")
 
@@ -616,11 +614,11 @@ def run_director_agent(
     target_duration_sec: int = 120,
     aspect_ratio: AspectRatio = "16:9",
     project_name: str = "video_recap",
-    catalog_index_path: Optional[Path] = None,
+    catalog_index_path: Path | None = None,
     model: str = DEFAULT_DIRECTOR_MODEL,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     runner: DirectorRunner = "cli",
-    previews_dir: Optional[Path] = None,
+    previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
     max_validation_retries: int = 2,
     check_files: bool = True,
@@ -672,11 +670,11 @@ def run_refine_agent(
     plan_path: Path,
     catalog_path: Path,
     feedback: str,
-    output_plan_path: Optional[Path] = None,
+    output_plan_path: Path | None = None,
     model: str = DEFAULT_DIRECTOR_MODEL,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     runner: DirectorRunner = "cli",
-    previews_dir: Optional[Path] = None,
+    previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
     check_files: bool = True,
     stream_output: bool = True,

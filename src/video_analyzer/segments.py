@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -23,7 +22,7 @@ class SegmentAccumulator:
     motions: list[float] = field(default_factory=list)
     sharpnesses: list[float] = field(default_factory=list)
     best_sharpness: float = -1.0
-    best_visual: Optional[np.ndarray] = None
+    best_visual: np.ndarray | None = None
     raw_objects: list[tuple[float, DetectedObject]] = field(default_factory=list)
     brightnesses: list[float] = field(default_factory=list)
     sub_windows: list[tuple[float, float, float, float]] = field(default_factory=list)
@@ -35,7 +34,7 @@ def _acc_window_summary(acc: SegmentAccumulator) -> tuple[float, float, float, f
     return (acc.start_sec, acc.end_sec, mean_mot, mean_shp)
 
 
-def compute_clean_range(acc: SegmentAccumulator) -> Optional[list[float]]:
+def compute_clean_range(acc: SegmentAccumulator) -> list[float] | None:
     """Return [start, end] excluding blurry or high-motion edge sub-windows, if tighter than the full segment."""
     wins = acc.sub_windows
     if len(wins) < 3:
@@ -73,7 +72,7 @@ def _flat_center_dist(box_a: list[float], box_b: list[float]) -> float:
     return float(np.hypot(ax - bx, ay - by))
 
 
-def _objects_distance(a: DetectedObject, b: DetectedObject, is_360: bool) -> Optional[float]:
+def _objects_distance(a: DetectedObject, b: DetectedObject, is_360: bool) -> float | None:
     if is_360:
         if a.yaw is None or a.pitch is None or b.yaw is None or b.pitch is None:
             return None
@@ -131,8 +130,8 @@ def _find_matching_track(
     tracks: list[list[tuple[float, DetectedObject]]],
     obj: DetectedObject,
     is_360: bool,
-) -> Optional[int]:
-    best_idx: Optional[int] = None
+) -> int | None:
+    best_idx: int | None = None
     best_dist = 35.0 if is_360 else 0.25
 
     for idx, track in enumerate(tracks):
@@ -178,7 +177,7 @@ def transcript_for_window(chunks: list[TranscriptChunk], start_sec: float, end_s
     return " ".join(texts).strip()
 
 
-def compute_visual_similarity(img_a: Optional[np.ndarray], img_b: Optional[np.ndarray]) -> float:
+def compute_visual_similarity(img_a: np.ndarray | None, img_b: np.ndarray | None) -> float:
     """Compute HSV color-histogram correlation in [0.0, 1.0] between two RGB images."""
     if img_a is None or img_b is None:
         return 0.0

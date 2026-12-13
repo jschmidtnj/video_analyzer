@@ -16,8 +16,9 @@ def test_discover_media_pairs_insta360_and_classifies_all_types(tmp_path: Path):
     (tmp_path / "VID_20261205_004327_10_013.insv").touch()
     (tmp_path / "LRV_20261205_004327_01_013.lrv").touch()
 
-    # Standalone LRV (no matching INSV)
+    # Orphan LRV (no matching INSV) and orphan INSV (no matching LRV) -> both skipped
     (tmp_path / "LRV_20261205_010000_01_014.lrv").touch()
+    (tmp_path / "VID_20261205_010500_00_015.insv").touch()
 
     # 360 photo, flat video, flat photo, plus ignored dotfile and unsupported txt
     (tmp_path / "IMG_20261206_182041_00_027.insp").touch()
@@ -29,17 +30,15 @@ def test_discover_media_pairs_insta360_and_classifies_all_types(tmp_path: Path):
     items = discover_media(tmp_path)
     by_id = {i.clip_id: i for i in items}
 
-    assert len(items) == 5
+    assert len(items) == 4
+    assert "LRV_20261205_010000_01_014" not in by_id
+    assert "VID_20261205_010500_00_015" not in by_id
 
     paired = by_id["VID_20261205_004327_00_013"]
     assert paired.media_type == "video_360"
     assert paired.source_path.name == "VID_20261205_004327_00_013.insv"
     assert paired.analysis_path.name == "LRV_20261205_004327_01_013.lrv"
     assert paired.proxy_path is not None and paired.proxy_path.name == "LRV_20261205_004327_01_013.lrv"
-
-    lone_lrv = by_id["LRV_20261205_010000_01_014"]
-    assert lone_lrv.media_type == "video_360"
-    assert lone_lrv.proxy_path is None
 
     assert by_id["IMG_20261206_182041_00_027"].media_type == "photo_360"
     assert by_id["clip"].media_type == "video_flat"

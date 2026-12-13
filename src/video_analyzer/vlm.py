@@ -20,6 +20,7 @@ from google.genai import types
 from PIL import Image
 from pydantic import BaseModel, Field
 
+from video_analyzer.projection import angular_distance_deg
 from video_analyzer.schemas import DetectedObject, ObjectPosition
 
 # --- Compact internal Pydantic schemas to minimize Gemini output tokens ---
@@ -583,8 +584,6 @@ def _match_yolo_360(v: VlmObject360, yolo_objs: list[DetectedObject], used: set[
         return v.yid
     if v.yaw is None or v.pitch is None:
         return None
-
-    from video_analyzer.projection import angular_distance_deg
 
     best_idx, best_dist = None, 25.0
     for i, y in enumerate(yolo_objs):

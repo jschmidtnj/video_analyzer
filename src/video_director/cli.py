@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shlex
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from video_director.catalog import (
     search_catalog_entries,
     serialize_catalog_index,
 )
-from video_director.schemas import EditPlan
+from video_director.schemas import EditPlan, resolve_resolution
 
 DEFAULT_DIRECTOR_MODEL = "gemini-4-neon"
 DEFAULT_THINKING_LEVEL = "medium"
@@ -70,8 +71,6 @@ def cmd_search_catalog(
     limit: int = typer.Option(25, "--limit", "-n", min=1, help="Max results to print."),
 ) -> None:
     """Search catalog.json by keyword, media type, and sharpness."""
-    import json
-
     catalog = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
     results = search_catalog_entries(
         catalog, query=query, media_type=media_type, min_sharpness=min_sharpness, limit=limit
@@ -255,8 +254,6 @@ def _print_plan_table(plan: EditPlan) -> None:
 
 def _parse_chat_export_args(raw_args: str, aspect_ratio: str) -> tuple[str, int | None, tuple[int, int] | None]:
     """Parse `/export [fast|low|high|full] [720p|1080p|1440p|4k]` -> (seam_opt, stitch_width, res_override)."""
-    from video_director.schemas import resolve_resolution
-
     tokens = raw_args.strip().lower().split()
     fidelity = "fast"
     res_override: tuple[int, int] | None = None
@@ -508,6 +505,22 @@ def cmd_preview_edit(
         console.print(f"  Rough cut: [bold green]{rough_path}[/bold green]")
 
 
+@app.command("peek-clip")
+def cmd_peek_clip(
+    media_path: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="Path to a 360 video (.insv/.lrv) or photo."
+    ),
+    timestamp: float = typer.Option(0.0, "--t", "-t", min=0.0, help="Timestamp in seconds to sample (for videos)."),
+    output: Path = typer.Option(Path("peek_compass.jpg"), "--output", "-o", help="Output 2x2 compass JPEG path."),
+    width: int = typer.Option(480, "--width", "-w", min=200, help="Width of each compass tile in pixels."),
+) -> None:
+    """Render a fast 2x2 labeled 360-degree compass grid (0 / +90 / 180 / -90 deg) for exact yaw selection."""
+    from video_director.preview import render_clip_compass
+
+    out = render_clip_compass(media_path, timestamp_sec=timestamp, output_path=output, tile_width=width)
+    console.print(f"Wrote 360° compass -> [green]{out}[/green]")
+
+
 @app.command("export-clips")
 def cmd_export_clips(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
@@ -562,7 +575,6 @@ def cmd_export_clips(
 ) -> None:
     """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the editor export data bundle."""
     from video_director.exporter import export_editor_bundle
-    from video_director.schemas import resolve_resolution
     from video_director.stitcher import Insta360RsStitcher
 
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))

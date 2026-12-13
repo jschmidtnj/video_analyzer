@@ -2,16 +2,71 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import threading
 from pathlib import Path
 
+import av
 import cv2
 import numpy as np
 
-from video_analyzer.projection import Layout360, ViewSpec, _build_remap_tables, project_view
+from video_analyzer.projection import Layout360, ViewSpec, _build_remap_tables, bbox_to_spherical, project_view
 from video_analyzer.schemas import ExportHints
 from video_director.schemas import CameraKeyframe, PlannedScene
+
+_YOLO_TRACKER = None
+_YOLO_TRACKER_LOCK = threading.Lock()
+
+
+def _get_yolo_tracker():
+    global _YOLO_TRACKER
+    with _YOLO_TRACKER_LOCK:
+        if _YOLO_TRACKER is None:
+            from video_analyzer.detectors import YoloDetector
+
+            _YOLO_TRACKER = YoloDetector(model_name="yolo11n.pt", conf=0.35)
+        return _YOLO_TRACKER
+
+
+def format_duration(sec: float) -> str:
+    """Format seconds into a compact human string (e.g. '45s', '3m12s', '1h02m05s')."""
+    s = max(0, int(round(sec)))
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
+    if h:
+        return f"{h}h{m:02d}m{s:02d}s"
+    if m:
+        return f"{m}m{s:02d}s"
+    return f"{s}s"
+
+
+def seek_video_stream(container, stream, timestamp_sec: float) -> None:
+    """Best-effort backward keyframe seek on a PyAV video stream."""
+    if timestamp_sec > 0 and stream.time_base is not None:
+        pts = int(timestamp_sec / float(stream.time_base))
+        with contextlib.suppress(av.FFmpegError):
+            container.seek(pts, stream=stream, backward=True)
+
+
+def find_proxy_for_media(media_path: Path) -> Path | None:
+    """Find a sibling `.lrv` proxy for an Insta360 `.insv` file if present."""
+    if media_path.suffix.lower() != ".insv":
+        return None
+    stem_rest = media_path.stem[4:] if media_path.stem.startswith("VID_") else media_path.stem
+    for cand in (
+        media_path.with_name(f"LRV_{stem_rest}.lrv"),
+        media_path.with_suffix(".lrv"),
+    ):
+        if cand.exists():
+            return cand
+    parts = media_path.stem.split("_")
+    if len(parts) >= 4:
+        matches = sorted(media_path.parent.glob(f"LRV_{parts[1]}_{parts[2]}_*_{parts[-1]}.lrv"))
+        if matches:
+            return matches[0]
+    return None
 
 
 def infer_layout_360(frame: np.ndarray) -> Layout360:
@@ -163,9 +218,14 @@ def synthesize_tracking_keyframes(
         return scene.keyframes
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    samples = candidates[0][1]
+    return _smooth_and_rate_limit_keyframes(candidates[0][1])
 
-    samples.sort(key=lambda x: x[0])
+
+def _smooth_and_rate_limit_keyframes(samples: list[tuple[float, float, float, float]]) -> list[CameraKeyframe]:
+    """Apply 3-point moving average, small-motion deadzone, and angular-velocity rate limiting."""
+    if not samples:
+        return []
+    samples = sorted(samples, key=lambda x: x[0])
     smoothed: list[CameraKeyframe] = []
     n = len(samples)
     for i, (t_i, _, _, _) in enumerate(samples):
@@ -180,7 +240,7 @@ def synthesize_tracking_keyframes(
     if len(smoothed) <= 1:
         return smoothed
 
-    # Deadzone: if total motion across the clip is small VLM box jitter, lock steady.
+    # Deadzone: if total motion across the clip is small jitter, lock steady.
     ref = smoothed[0]
     max_dyaw = max(abs(((k.yaw - ref.yaw + 180.0) % 360.0) - 180.0) for k in smoothed[1:])
     max_dpitch = max(abs(k.pitch - ref.pitch) for k in smoothed[1:])
@@ -198,7 +258,7 @@ def synthesize_tracking_keyframes(
     glided: list[CameraKeyframe] = [smoothed[0]]
     for k in smoothed[1:]:
         prev = glided[-1]
-        dt = max(0.5, k.t - prev.t)
+        dt = max(0.3, k.t - prev.t)
         dyaw = ((k.yaw - prev.yaw + 180.0) % 360.0) - 180.0
         clamped_dyaw = max(-max_yaw_rate * dt, min(max_yaw_rate * dt, dyaw))
         new_yaw = round(((prev.yaw + clamped_dyaw + 180.0) % 360.0) - 180.0, 2)
@@ -210,12 +270,89 @@ def synthesize_tracking_keyframes(
     return glided
 
 
+def refine_tracking_keyframes_with_yolo(
+    scene: PlannedScene,
+    source_root: Path,
+    seed_keyframes: list[CameraKeyframe],
+    base_fov: float = 95.0,
+    sample_fps: float = 3.0,
+) -> list[CameraKeyframe]:
+    """Refine `track_object` keyframes using fast 3-fps local YOLO on the trimmed clip proxy.
+
+    Falls back to *seed_keyframes* cleanly if media is unreadable or too few detections match.
+    """
+    if not scene.track_object or scene.media_type != "video_360":
+        return seed_keyframes
+    proxy = scene.resolve_proxy_path(source_root)
+    src_path = scene.resolve_source_path(source_root)
+    if proxy is None or not proxy.exists():
+        proxy = find_proxy_for_media(src_path)
+    media_path = proxy if (proxy is not None and proxy.exists()) else src_path
+    if not media_path.exists() or media_path.stat().st_size < 1024:
+        return seed_keyframes
+
+    try:
+        detector = _get_yolo_tracker()
+        target_label = scene.track_object.strip().lower()
+        cur_pose = seed_keyframes[0] if seed_keyframes else CameraKeyframe(t=0.0, yaw=0.0, pitch=0.0, fov=base_fov)
+        cur_yaw, cur_pitch = cur_pose.yaw, cur_pose.pitch
+        tracked: list[tuple[float, float, float, float]] = []
+        step = 1.0 / max(1.0, sample_fps)
+        next_t = scene.start
+        view_w, view_h, view_fov = 320, 180, 110.0
+
+        with av.open(str(media_path)) as container:
+            stream = container.streams.video[0]
+            seek_video_stream(container, stream, scene.start)
+
+            for frame in container.decode(stream):
+                ft = float(frame.time) if frame.time is not None else 0.0
+                if ft < next_t:
+                    continue
+                if ft > scene.end:
+                    break
+                next_t = ft + step
+                src_bgr = frame.to_ndarray(format="bgr24")
+                layout = infer_layout_360(src_bgr)
+                view = ViewSpec(name="track", yaw_deg=cur_yaw, pitch_deg=cur_pitch, fov_deg=view_fov)
+                crop_bgr = project_view(src_bgr, layout=layout, view=view, out_w=view_w, out_h=view_h)
+                crop_rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
+                dets = detector.detect_flat(crop_rgb)
+                best = None
+                best_dist = 999.0
+                for d in dets:
+                    if d.label.strip().lower() != target_label or d.box_2d is None:
+                        continue
+                    x1, y1, x2, y2 = d.box_2d
+                    sy, sp, _sw, sh = bbox_to_spherical(
+                        x1 * view_w, y1 * view_h, x2 * view_w, y2 * view_h, view_w, view_h, view
+                    )
+                    dy = abs(((sy - cur_yaw + 180.0) % 360.0) - 180.0)
+                    dp = abs(sp - cur_pitch)
+                    dist = math.hypot(dy, dp)
+                    if dist < 40.0 and dist < best_dist:
+                        best_dist = dist
+                        best = (sy, sp, sh)
+                if best is not None:
+                    sy, sp, sh = best
+                    adj_pitch, adj_fov = apply_headroom_bias(sp, base_fov, sh, target_label)
+                    cur_yaw, cur_pitch = sy, adj_pitch
+                    tracked.append((round(ft - scene.start, 2), sy, adj_pitch, adj_fov))
+
+        if len(tracked) >= 3:
+            return _smooth_and_rate_limit_keyframes(tracked)
+    except Exception:
+        return seed_keyframes
+    return seed_keyframes
+
+
 def resolve_scene_keyframes(scene: PlannedScene, source_root: Path) -> PlannedScene:
     """Return a copy of *scene* with `track_object` resolved into concrete keyframes if set."""
     if not scene.track_object:
         return scene
     base_fov = scene.keyframes[0].fov if scene.keyframes else 95.0
     resolved = synthesize_tracking_keyframes(scene, source_root, base_fov=base_fov)
+    resolved = refine_tracking_keyframes_with_yolo(scene, source_root, resolved, base_fov=base_fov)
     return scene.model_copy(update={"keyframes": resolved})
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import math
 import re
 import shutil
@@ -17,11 +16,14 @@ from PIL import Image, ImageDraw, ImageOps
 
 from video_analyzer.projection import ViewSpec, project_view
 from video_director.framing import (
+    find_proxy_for_media,
+    format_duration,
     has_animated_keyframes,
     infer_layout_360,
     interpolate_camera_pose,
     project_equirect_fast,
     resolve_scene_keyframes,
+    seek_video_stream,
 )
 from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
 
@@ -41,10 +43,7 @@ def extract_video_frame(video_path: Path, timestamp_sec: float) -> np.ndarray:
     """Decode a single BGR frame near *timestamp_sec* using PyAV."""
     with av.open(str(video_path)) as container:
         stream = container.streams.video[0]
-        if timestamp_sec > 0 and stream.time_base is not None:
-            pts = int(timestamp_sec / float(stream.time_base))
-            with contextlib.suppress(av.FFmpegError):
-                container.seek(pts, stream=stream, backward=True)
+        seek_video_stream(container, stream, timestamp_sec)
         chosen: np.ndarray | None = None
         for frame in container.decode(stream):
             t = float(frame.time) if frame.time is not None else 0.0
@@ -245,16 +244,6 @@ def render_proxy_rough_cut(
             str(output_path),
         ]
 
-    def _fmt_dur(sec: float) -> str:
-        s = max(0, int(round(sec)))
-        m, s = divmod(s, 60)
-        h, m = divmod(m, 60)
-        if h:
-            return f"{h}h{m:02d}m{s:02d}s"
-        if m:
-            return f"{m}m{s:02d}s"
-        return f"{s}s"
-
     def _run(codec: str) -> tuple[int, list[str], str]:
         cmd = _pipe_cmd(codec)
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -265,8 +254,8 @@ def render_proxy_rough_cut(
         def _log_scene(idx: int, scene_id: str) -> None:
             elapsed = time.monotonic() - t_start
             rem = total - idx
-            eta = "ETA 0s" if rem <= 0 else f"ETA ~{_fmt_dur((elapsed / idx) * rem)}"
-            print(f"[rough-cut {idx:02d}/{total} | elapsed {_fmt_dur(elapsed)} | {eta}] {scene_id}", flush=True)
+            eta = "ETA 0s" if rem <= 0 else f"ETA ~{format_duration((elapsed / idx) * rem)}"
+            print(f"[rough-cut {idx:02d}/{total} | elapsed {format_duration(elapsed)} | {eta}] {scene_id}", flush=True)
 
         try:
             for idx, raw_scene in enumerate(plan.scenes, start=1):
@@ -309,10 +298,7 @@ def render_proxy_rough_cut(
 
                 with av.open(str(media_path)) as container:
                     stream = container.streams.video[0]
-                    if scene.start > 0 and stream.time_base is not None:
-                        pts = int(scene.start / float(stream.time_base))
-                        with contextlib.suppress(av.FFmpegError):
-                            container.seek(pts, stream=stream, backward=True)
+                    seek_video_stream(container, stream, scene.start)
                     next_target_t = scene.start
                     step = 1.0 / fps
                     emitted = 0
@@ -365,4 +351,73 @@ def render_proxy_rough_cut(
         rc, cmd, err = _run("libx264")
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd, stderr=err)
+    return output_path
+
+
+def render_clip_compass(
+    media_path: Path,
+    timestamp_sec: float,
+    output_path: Path,
+    tile_width: int = 480,
+) -> Path:
+    """Render a 2x2 labeled 360-degree compass grid (0 / +90 / 180 / -90 deg) from a video or photo.
+
+    Automatically uses the sibling `.lrv` proxy when given a `.insv` file for instant rendering.
+    """
+    resolved = find_proxy_for_media(media_path) or media_path
+
+    is_photo = resolved.suffix.lower() in {".jpg", ".jpeg", ".png", ".insp", ".heic", ".webp"}
+    frame_bgr = load_photo_bgr(resolved) if is_photo else extract_video_frame(resolved, max(0.0, timestamp_sec))
+    layout = infer_layout_360(frame_bgr)
+    tile_h = int(round(tile_width * 9 / 16))
+
+    views = [
+        ("FRONT (yaw=0)", 0.0),
+        ("RIGHT (yaw=+90)", 90.0),
+        ("BACK (yaw=180)", 180.0),
+        ("LEFT (yaw=-90)", -90.0),
+    ]
+    tiles: list[np.ndarray] = []
+    for label, yaw in views:
+        tile = project_view(
+            frame_bgr,
+            layout=layout,
+            view=ViewSpec(name=label, yaw_deg=yaw, pitch_deg=0.0, fov_deg=100.0),
+            out_w=tile_width,
+            out_h=tile_h,
+        )
+        # Draw top banner + left/center/right yaw degree guides (-45, center, +45)
+        cv2.rectangle(tile, (0, 0), (tile_width, 28), (0, 0, 0), -1)
+        left_yaw = ((yaw - 45.0 + 180.0) % 360.0) - 180.0
+        right_yaw = ((yaw + 45.0 + 180.0) % 360.0) - 180.0
+        cv2.putText(tile, f"{left_yaw:+.0f}", (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (180, 220, 255), 1, cv2.LINE_AA)
+        cv2.putText(
+            tile,
+            label,
+            (tile_width // 2 - 75, 20),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            tile,
+            f"{right_yaw:+.0f}",
+            (tile_width - 48, 20),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (180, 220, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        # Subtle center vertical crosshair
+        cv2.line(tile, (tile_width // 2, 28), (tile_width // 2, tile_h), (255, 255, 255), 1)
+        tiles.append(tile)
+
+    top_row = np.hstack([tiles[0], tiles[1]])
+    bot_row = np.hstack([tiles[2], tiles[3]])
+    grid = np.vstack([top_row, bot_row])
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(output_path), grid, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
     return output_path

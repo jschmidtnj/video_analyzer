@@ -20,6 +20,10 @@ class CatalogObjectHint(BaseModel):
     facing_camera: bool | None = None
     yaw: float | None = None
     pitch: float | None = None
+    start_yaw: float | None = None
+    start_pitch: float | None = None
+    end_yaw: float | None = None
+    end_pitch: float | None = None
     w: float | None = None
     h: float | None = None
 
@@ -184,6 +188,7 @@ def _summarize_object(obj: dict[str, Any]) -> CatalogObjectHint:
     pitch = obj.get("pitch")
     w = obj.get("w")
     h = obj.get("h")
+    start_yaw = start_pitch = end_yaw = end_pitch = None
     positions = obj.get("positions") or []
     if positions:
         # Use the median position sample as the representative framing anchor.
@@ -192,6 +197,19 @@ def _summarize_object(obj: dict[str, Any]) -> CatalogObjectHint:
         pitch = mid.get("pitch")
         w = mid.get("w")
         h = mid.get("h")
+        if len(positions) >= 2:
+            first, last = positions[0], positions[-1]
+            fy, ly = first.get("yaw"), last.get("yaw")
+            fp, lp = first.get("pitch"), last.get("pitch")
+            if fy is not None and ly is not None:
+                dy = abs(((float(ly) - float(fy) + 180.0) % 360.0) - 180.0)
+                dp = abs(float(lp) - float(fp)) if (fp is not None and lp is not None) else 0.0
+                if dy >= 6.0 or dp >= 4.0:
+                    start_yaw = round(float(fy), 1)
+                    end_yaw = round(float(ly), 1)
+                    if fp is not None and lp is not None:
+                        start_pitch = round(float(fp), 1)
+                        end_pitch = round(float(lp), 1)
     return CatalogObjectHint(
         label=obj.get("label", "unknown"),
         description=obj.get("description"),
@@ -199,6 +217,10 @@ def _summarize_object(obj: dict[str, Any]) -> CatalogObjectHint:
         facing_camera=obj.get("facing_camera"),
         yaw=yaw,
         pitch=pitch,
+        start_yaw=start_yaw,
+        start_pitch=start_pitch,
+        end_yaw=end_yaw,
+        end_pitch=end_pitch,
         w=w,
         h=h,
     )

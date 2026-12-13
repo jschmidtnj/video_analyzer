@@ -798,3 +798,64 @@ def test_compact_catalog_index_and_inspect_formatting(tmp_path: Path) -> None:
     assert capped[0]["segments_omitted"] == 7
     assert len(capped[0]["segments"]) == 3
     assert [s["start"] for s in capped[0]["segments"]] == sorted(s["start"] for s in capped[0]["segments"])
+
+
+def test_start_end_object_trajectory_and_peek_compass(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+    from typer.testing import CliRunner
+
+    from video_director.cli import app
+    from video_director.preview import render_clip_compass
+
+    # Moving subject across a segment must populate start_yaw/end_yaw alongside median yaw
+    analysis = {
+        "file": "VID_MOVE.insv",
+        "type": "video_360",
+        "duration": 10.0,
+        "summary": "Person walking across.",
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 10.0,
+                "description": "Walking.",
+                "sharpness": 0.9,
+                "objects": [
+                    {
+                        "label": "person",
+                        "prominence": "primary",
+                        "positions": [
+                            {"start": 0.0, "end": 3.0, "yaw": -20.0, "pitch": -4.0, "w": 30.0, "h": 50.0},
+                            {"start": 3.0, "end": 6.0, "yaw": 10.0, "pitch": -2.0, "w": 30.0, "h": 50.0},
+                            {"start": 6.0, "end": 10.0, "yaw": 45.0, "pitch": 2.0, "w": 30.0, "h": 50.0},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    (tmp_path / "VID_MOVE_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    cat = build_catalog(tmp_path)
+    hint = cat.entries[0].segments[0].key_objects[0]
+    assert hint.yaw == 10.0
+    assert hint.start_yaw == -20.0
+    assert hint.end_yaw == 45.0
+    assert hint.start_pitch == -4.0
+    assert hint.end_pitch == 2.0
+
+    # render_clip_compass + peek-clip CLI on a synthetic equirectangular 360 photo
+    photo = tmp_path / "IMG_360.jpg"
+    equirect = np.full((256, 512, 3), (80, 140, 200), dtype=np.uint8)
+    cv2.imwrite(str(photo), equirect)
+    out_jpg = tmp_path / "compass.jpg"
+    res_path = render_clip_compass(photo, timestamp_sec=0.0, output_path=out_jpg, tile_width=240)
+    assert res_path.exists()
+    grid = cv2.imread(str(res_path))
+    assert grid is not None
+    assert grid.shape == (2 * int(round(240 * 9 / 16)), 480, 3)
+
+    runner = CliRunner()
+    cli_out = tmp_path / "cli_compass.jpg"
+    cli_res = runner.invoke(app, ["peek-clip", str(photo), "-o", str(cli_out), "--width", "240"])
+    assert cli_res.exit_code == 0, cli_res.output
+    assert cli_out.exists()

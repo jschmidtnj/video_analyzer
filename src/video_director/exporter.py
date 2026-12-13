@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 import subprocess
@@ -19,12 +18,14 @@ import numpy as np
 
 from video_analyzer.projection import ViewSpec, project_view
 from video_director.framing import (
+    format_duration,
     has_animated_keyframes,
     infer_layout_360,
     interpolate_camera_pose,
     load_export_hints,
     project_equirect_fast,
     resolve_scene_keyframes,
+    seek_video_stream,
 )
 from video_director.preview import load_photo_bgr
 from video_director.preview import safe_slug as _safe_slug
@@ -399,10 +400,8 @@ def _export_animated_360_clip(
         try:
             with av.open(str(equirect_path)) as container:
                 stream = container.streams.video[0]
-                if not pre_trimmed and scene.start > 0 and stream.time_base is not None:
-                    pts = int(scene.start / float(stream.time_base))
-                    with contextlib.suppress(av.FFmpegError):
-                        container.seek(pts, stream=stream, backward=True)
+                if not pre_trimmed:
+                    seek_video_stream(container, stream, scene.start)
                 base_t: float | None = None
                 for frame in container.decode(stream):
                     ft = float(frame.time) if frame.time is not None else 0.0
@@ -629,16 +628,6 @@ def export_editor_bundle(
     rendered_count = 0
     t_export_start = time.monotonic()
 
-    def _fmt_dur(sec: float) -> str:
-        s = max(0, int(round(sec)))
-        m, s = divmod(s, 60)
-        h, m = divmod(m, 60)
-        if h:
-            return f"{h}h{m:02d}m{s:02d}s"
-        if m:
-            return f"{m}m{s:02d}s"
-        return f"{s}s"
-
     def _log(msg: str) -> None:
         if not dry_run:
             with log_lock:
@@ -659,12 +648,12 @@ def export_editor_bundle(
             if remaining <= 0:
                 eta_str = "ETA 0s"
             elif rend_n > 0:
-                eta_str = f"ETA ~{_fmt_dur((elapsed / rend_n) * remaining)}"
+                eta_str = f"ETA ~{format_duration((elapsed / rend_n) * remaining)}"
             else:
                 eta_str = "ETA ?"
             action = f"Skipped existing {out_name}" if skipped else f"Done {out_name} ({clip_elapsed:.1f}s)"
             print(
-                f"[export {idx:02d}/{total_scenes}] {action} [{done_n}/{total_scenes} | elapsed {_fmt_dur(elapsed)} | {eta_str}]",
+                f"[export {idx:02d}/{total_scenes}] {action} [{done_n}/{total_scenes} | elapsed {format_duration(elapsed)} | {eta_str}]",
                 flush=True,
             )
 

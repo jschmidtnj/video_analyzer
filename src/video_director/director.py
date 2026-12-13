@@ -558,8 +558,9 @@ def _run_agy_cli_session(
     cli_prompt = (
         f"{initial_prompt}\n\n"
         f"Note: Write `{output_plan_path}` directly as JSON. To inspect shortlisted clips, ONLY run "
-        f"`poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...` (do not run other shell commands) "
-        f"and read `catalog_index.json` directly with your file-reading tool. "
+        f"`poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...` or "
+        f"`poetry run video-director peek-clip {source_dir}/<file> --t <sec> -o <out.jpg>` "
+        f"(do not run other shell commands) and read `catalog_index.json` directly with your file-reading tool. "
         f"Before each major batch of tool calls (shortlisting, inspecting clips, drafting the plan, or QA), "
         f"output a brief 1-sentence progress note summarizing what you're doing next."
     )
@@ -601,7 +602,10 @@ def _run_agy_cli_session(
                 f"I rendered `.lrv` proxy previews into `{p_dir}` ({len(preview_files)} files). "
                 f"Please inspect the contact sheet image(s): {sheet_paths} "
                 f"(animated `[PAN]` tiles show Start left -> End right).\n\n"
-                f"Check every tile for cropped faces, awkward horizons, or dark/repetitive shots. "
+                f"Check every tile for off-subject angles, cropped faces, awkward horizons, or dark/obstructed shots. "
+                f"If any 360° tile points off-subject or hits a shoulder/harness, run "
+                f"`poetry run video-director peek-clip {source_dir}/<source_file> --t <sec> -o {p_dir}/peek_<scene_id>.jpg` "
+                f"and read that 2x2 compass image (labeled 0°/+90°/180°/-90°) to pick the exact yaw instead of guessing. "
                 f"If any scene needs fixing, update `{output_plan_path}` directly; otherwise confirm it looks good."
             )
             before_mtime = output_plan_path.stat().st_mtime_ns

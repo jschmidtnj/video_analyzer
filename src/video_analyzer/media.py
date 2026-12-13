@@ -185,6 +185,7 @@ def discover_media(input_path: Path, recursive: bool = False) -> list[MediaItem]
     for (_parent, _ts, _num), group in sorted(insta_groups.items()):
         lrv = group.get("lrv")
         insv = group.get("insv")
+        # Require both .insv and .lrv for Insta360 360° videos; skip orphan proxies or raw files.
         if insv and lrv:
             items.append(
                 MediaItem(
@@ -193,24 +194,6 @@ def discover_media(input_path: Path, recursive: bool = False) -> list[MediaItem]
                     source_path=insv,
                     analysis_path=lrv,
                     proxy_path=lrv,
-                )
-            )
-        elif lrv:
-            items.append(
-                MediaItem(
-                    clip_id=lrv.stem,
-                    media_type="video_360",
-                    source_path=lrv,
-                    analysis_path=lrv,
-                )
-            )
-        elif insv:
-            items.append(
-                MediaItem(
-                    clip_id=insv.stem,
-                    media_type="video_360",
-                    source_path=insv,
-                    analysis_path=insv,
                 )
             )
 

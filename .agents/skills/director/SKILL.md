@@ -33,7 +33,11 @@ Use this workflow when the user wants to plan, refine, preview, or export a vide
    poetry run video-director validate-plan runs/<project>/edit_plan.json
    poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<project>/previews/ --video
    ```
-   Open the paginated contact sheets (`runs/<project>/previews/contact_sheet*.jpg`, 12 tiles per page; `[PAN]` tiles show Start → End) or watch `runs/<project>/previews/rough_cut.mp4`, checking for cropped faces, awkward horizons, or repetitive shots. Refine if needed:
+   Open the paginated contact sheets (`runs/<project>/previews/contact_sheet*.jpg`, 12 tiles per page; `[PAN]` tiles show Start → End) or watch `runs/<project>/previews/rough_cut.mp4`, checking for off-subject angles, cropped faces, awkward horizons, or repetitive shots. If any 360° tile looks off-subject, render a fast labeled 4-view compass (`0° / +90° / 180° / -90°`) at that timestamp to pick the exact yaw instead of guessing:
+   ```bash
+   poetry run video-director peek-clip <media_dir>/<file.insv> --t <sec> -o runs/<project>/previews/peek.jpg
+   ```
+   Refine if needed:
    ```bash
    poetry run video-director refine-edit runs/<project>/edit_plan.json \
      --catalog runs/<project>/catalog.json --feedback "<changes>"

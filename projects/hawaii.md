@@ -2,10 +2,10 @@
 
 Exact terminal commands for running the full pipeline on `data/hawaii_videos` (`/Users/joshua/Documents/hawaii/video`), from media analysis to final stitched video.
 
-Set a project name once per run (change `hawaii_v3_5min` if starting a new cut):
+Set a project name once per run (change `hawaii_v5_5min` if starting a new cut):
 
 ```bash
-export PROJECT=hawaii_v3_5min
+export PROJECT=hawaii_v5_5min
 ```
 
 ---
@@ -56,7 +56,7 @@ poetry run video-director plan-edit data/hawaii_videos \
   --catalog runs/$PROJECT/catalog.json \
   --duration 300 \
   --name $PROJECT \
-  --prompt "Create a cohesive, cinematic ~5-minute (290-310s) chronological Hawaii honeymoon highlight movie spanning the full trip (arrival, Waikiki/beaches, Diamond Head hike, Kualoa Ranch/zipline, North Shore, snorkeling/catamaran, skydiving/Big Island/Mauna Kea, Kona reef, and Kilauea volcano finale). Feature both the guy and the girl equally across the movie (both together as a couple and individually). Follow cinematography.md closely: lead transit and establishing shots with surroundings/scenery, balance ~65% scenery/POV action with ~35% candid human moments, vary pacing (3.5-5s for transit/prep, 5.5-7.5s standard, 8-11s for hero vistas/finale), keep pans gentle (4-10 deg/s), stay clear of the ±90 deg seam band, keep FOV 84-102 deg, trim inside clean_range, and use crossfade transitions between chapters with crisp cuts within." \
+  --prompt "Create a cohesive, cinematic ~5-minute chronological Hawaii honeymoon highlight movie spanning every major day and chapter in the catalog from arrival through the end of the trip. Feature both of us equally across the movie (together as a couple and individually), balancing ~65% scenery/POV action with ~35% candid human moments." \
   -o runs/$PROJECT/edit_plan.json
 ```
 
@@ -71,10 +71,11 @@ poetry run video-director refine-edit runs/$PROJECT/edit_plan.json \
   --feedback "Your edit feedback here (e.g., swap a clip, adjust framing, rebalance scenes)"
 ```
 
-Validate the plan at any time:
+Validate the plan (schema, files, and speech-boundary cuts) at any time:
 
 ```bash
-poetry run video-director validate-plan runs/$PROJECT/edit_plan.json
+poetry run video-director validate-plan runs/$PROJECT/edit_plan.json \
+  --catalog runs/$PROJECT/catalog.json
 ```
 
 ---
@@ -124,6 +125,15 @@ poetry run video-director export-clips runs/$PROJECT/edit_plan.json \
 ```
 
 *(Optional: add `--resolution 1440p` or `--resolution 4k` for higher output resolution.)*
+
+### Post-Export Horizon & Framing Audit (`audit-export`)
+
+`export-clips` automatically renders `runs/$PROJECT/exports/export_contact_sheet_p*.jpg` from the actual horizon-leveled `.mp4` clips. Run `audit-export` to visually inspect them, fix any `flow-state` pitch/headroom shifts, and fast re-export only the changed clips from `.stitch_cache`:
+
+```bash
+poetry run video-director audit-export runs/$PROJECT/edit_plan.json \
+  --exports-dir runs/$PROJECT/exports/
+```
 
 Watch the final stitched movie:
 

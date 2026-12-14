@@ -36,14 +36,15 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
   - Raw `.lrv` previews and `*_analysis.json` coordinates are **not** gyro-leveled, whereas final `flow-state` export levels `pitch=0°` to true gravity.
   - When a 360° camera is handheld or on a selfie stick at waist/chest height, `pitch=0°` in the leveled export points at chest level and negative pitch (`-8°` to `-14°`) crops off faces — even if the tilted `.lrv` preview showed faces! For handheld/walking shots of people, prefer neutral-to-upward pitch (`0°` to `+12°`, lifting by `+4°` to `+10°` for close-up people with `h >= 45°`) so faces and headroom survive horizon leveling.
   - Conversely, for underwater or elevated overlook shots where the focal subject (reef, marine life, canyon floor) lies **below** the camera, use negative pitch (`-15°` to `-35°`) rather than positive pitch (which aims up at the water surface or sky once leveled).
-- **Center the intended subject & clear occlusions:** Aim `yaw`/`pitch` directly at the scene's focal subject and keep hands, mounts, straps, shoulders, walls, and unintended bystanders out of frame.
+- **Center the intended subject & clear occlusions:** Aim `yaw`/`pitch` directly at the scene's focal subject and keep hands, mounts, straps, shoulders, walls, and unintended bystanders out of frame. Note that `key_objects` coordinates usually anchor people near the camera rather than the surroundings they are looking at — when framing scenery or what someone is reacting to, don't blindly copy a `person`'s yaw; check the opposite hemisphere with `peek-clip`.
 - **Keep still photos moving:** Give `photo_360` a gentle 2-keyframe pan/zoom and `photo_flat` a `ken_burns` preset so stills blend naturally with video.
 
 ## 5. Preview & Post-Export QA Checklist
 - Raw `.lrv` contact sheets and 480p `rough_cut.mp4` previews do **not** have gyro horizon leveling, so handheld tilt looks slanted in previews and vertical pitch can shift once `flow-state` levels the horizon to gravity during final export.
 - Audit every contact-sheet tile for:
-  1. **Subject alignment, visibility & headroom** (not cropped; not aimed at empty sky, ceiling, floor, chests, or walls; if a scene is about seeing or reacting to something specific, confirm that subject is actually visible in frame rather than only people looking/pointing off-screen or at something too small to see).
-  2. **Foreground occlusions** (hands, mounts, straps, walls, unintended bystanders).
-  3. **Seam artifacts** (visible vertical line near `±90°`) and **visual variety** (no consecutive duplicate angles or monotonous stretches).
+  1. **Match the image to the moment:** Compare each tile against what the scene is about (its `id`, `title`, `notes`, or spoken reaction). If people are looking at, reacting to, or filming something off-screen, the viewer should actually see it — reframe or reveal it from the 360° sphere, pair it with a shot that shows it, or drop the clip.
+  2. **Subject alignment & headroom** (not cropped; not aimed at empty sky, ceiling, floor, chests, or walls).
+  3. **Foreground occlusions** (hands, mounts, straps, walls, unintended bystanders).
+  4. **Seam artifacts** (visible vertical line near `±90°`) and **visual variety** (no consecutive duplicate angles or monotonous stretches).
 - Whenever a 360° tile points off-subject or hits an obstruction, run `video-director peek-clip` to read the exact yaw from the labeled 4-view compass (`0° / +90° / 180° / -90°`) instead of guessing.
 - After `export-clips`, inspect the automatically generated `exports/export_contact_sheet*.jpg` (or run `poetry run video-director audit-export <plan> --exports-dir <exports_dir>`). If any scene's pitch shifted under `flow-state`, `audit-export` updates only the flagged scenes and re-exports/re-stitches them in ~1–2 minutes from `.stitch_cache`.

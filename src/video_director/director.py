@@ -434,20 +434,23 @@ def _run_agy_cli_session(
 
             if qa_round == 1:
                 round_guidance = (
-                    "Critique this edit like a senior editor across three checks:\n"
-                    "1. **Clip quality & story arc:** Drop mundane, weak, or redundant shots (plain walls, "
-                    "feet/pavement, parking lots, awkward indoor angles, dark/empty lead-ins, near-duplicate "
-                    "back-to-back shots, or people looking/pointing at something off-screen or too small to see) "
-                    "and replace them with stronger moments from the catalog. Weight standout "
+                    "Critique this edit like a senior editor across four checks:\n"
+                    "1. **Match the image to the moment:** Compare every tile against what the scene is about "
+                    "(its `id`, `title`, `notes`, or spoken reaction). If people are looking at, reacting to, or "
+                    "filming something off-screen, the viewer should actually see it — reframe or reveal it from "
+                    "the 360° sphere, pair it with a shot that shows it, or drop the clip.\n"
+                    "2. **Clip quality & story arc:** Drop mundane, weak, or redundant shots (plain walls, "
+                    "feet/pavement, parking lots, awkward indoor angles, dark/empty lead-ins, or near-duplicate "
+                    "back-to-back shots) and replace them with stronger moments from the catalog. Weight standout "
                     "highlights with more screen time and make sure the opening and closing shots feel memorable.\n"
-                    "2. **Framing, obstructions & motion (inspect BOTH Start left and End right of every tile):** "
+                    "3. **Framing, obstructions & motion (inspect BOTH Start left and End right of every tile):** "
                     "Fix off-subject drift, cropped faces, cramped extreme close-ups, straps/shirts/hands/railings, "
-                    "or panning onto bystanders. "
-                    "When clearing an obstruction on a 360° shot, run `peek-clip` at BOTH start and end timestamps "
-                    "to read exact clean angles instead of guessing. Prefer locked-off or subtle push-in framing on "
-                    "close-up dialogue, and account for `flow-state` horizon leveling (neutral-to-positive pitch on "
-                    'handheld human shots; negative pitch and `"color_grade": "underwater"` on underwater shots).\n'
-                    "3. **Timing & speech:** Trim past dead/dark lead-ins, fix any speech-boundary warnings below so "
+                    "or panning onto bystanders. When clearing an obstruction on a 360° shot, run `peek-clip` at "
+                    "BOTH start and end timestamps to read exact clean angles instead of guessing. Prefer locked-off "
+                    "or subtle push-in framing on close-up dialogue, and account for `flow-state` horizon leveling "
+                    '(neutral-to-positive pitch on handheld human shots; negative pitch and `"color_grade": '
+                    '"underwater"` on underwater shots).\n'
+                    "4. **Timing & speech:** Trim past dead/dark lead-ins, fix any speech-boundary warnings below so "
                     "no clip cuts mid-sentence, and keep total duration within ±5% of the target."
                 )
             else:

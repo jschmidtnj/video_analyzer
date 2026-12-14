@@ -31,6 +31,7 @@ from video_director.catalog import (
     search_catalog_entries,
 )
 from video_director.preview import render_previews
+from video_director.remote import DriveMediaFetcher
 from video_director.schemas import AspectRatio, EditPlan
 
 DirectorRunner = Literal["sdk", "cli"]
@@ -166,10 +167,22 @@ def _validate_written_plan(output_plan_path: Path, check_files: bool = True) -> 
         return None, f"EditPlan schema validation failed:\n{exc}\nPlease fix and call `save_edit_plan`."
 
     if check_files:
-        missing = plan.validate_files_exist()
+        root = Path(plan.source_dir)
+        fetcher = DriveMediaFetcher.from_env()
+        missing: list[str] = []
+        for scene in plan.scenes:
+            for label, src in [
+                (scene.id, scene.resolve_source_path(root)),
+                *((f"{scene.id} (photo)", p.resolve_source_path(root)) for p in scene.photos),
+            ]:
+                if src.exists():
+                    continue
+                if fetcher is not None and fetcher.has_remote(src.name):
+                    continue
+                missing.append(f"{label}: missing {src}")
         if missing:
             return None, (
-                "Some source_file paths do not exist on disk:\n"
+                "Some source_file paths do not exist on disk (or in Google Drive archive):\n"
                 + "\n".join(f"- {m}" for m in missing)
                 + "\nPlease fix and call `save_edit_plan`."
             )

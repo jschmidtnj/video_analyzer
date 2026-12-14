@@ -18,6 +18,46 @@ ENV_GDRIVE_FOLDER_ID = "GDRIVE_MEDIA_FOLDER_ID"
 _FOLDER_URL_RE = re.compile(r"/folders/([a-zA-Z0-9_-]+)")
 
 
+_TRANSIENT_DRIVE_MARKERS = (
+    "ratelimitexceeded",
+    "rate_limit_exceeded",
+    "userratelimitexceeded",
+    "quota exceeded",
+    "error 429",
+    "error 500",
+    "error 502",
+    "error 503",
+    "error 504",
+    "timed out",
+    "connection reset",
+)
+
+
+def _is_transient_drive_error(err_text: str) -> bool:
+    low = err_text.lower()
+    return any(marker in low for marker in _TRANSIENT_DRIVE_MARKERS)
+
+
+def _run_gdrive_with_retry(
+    cmd: list[str],
+    max_retries: int = 3,
+    base_delay: float = 2.0,
+) -> subprocess.CompletedProcess[str]:
+    """Run a `gdrive` subprocess with exponential backoff on transient rate-limit/5xx errors."""
+    last_proc: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(max_retries + 1):
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode == 0:
+            return proc
+        last_proc = proc
+        err = (proc.stderr or proc.stdout).strip()
+        if attempt >= max_retries or not _is_transient_drive_error(err):
+            return proc
+        time.sleep(base_delay * (2**attempt))
+    assert last_proc is not None
+    return last_proc
+
+
 def parse_drive_folder_ids(raw: str | None) -> list[str]:
     """Parse one or more comma-separated Google Drive folder IDs or folder URLs."""
     if not raw:
@@ -79,11 +119,8 @@ class DriveMediaFetcher:
 
             index: dict[str, tuple[str, int]] = {}
             for fid in self.folder_ids:
-                proc = subprocess.run(
+                proc = _run_gdrive_with_retry(
                     [self.gdrive_bin, "readonly", "ls", fid, "--max", "0", "--json"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
                 )
                 if proc.returncode != 0:
                     err = (proc.stderr or proc.stdout).strip()
@@ -141,11 +178,8 @@ class DriveMediaFetcher:
                 tmp_path.unlink()
 
             t0 = time.monotonic()
-            proc = subprocess.run(
+            proc = _run_gdrive_with_retry(
                 [self.gdrive_bin, "readonly", "download", file_id, "--out", str(tmp_path)],
-                capture_output=True,
-                text=True,
-                check=False,
             )
             if proc.returncode != 0:
                 if tmp_path.exists():

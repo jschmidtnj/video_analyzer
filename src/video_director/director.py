@@ -157,7 +157,11 @@ def build_director_prompt(
     )
 
 
-def _validate_written_plan(output_plan_path: Path, check_files: bool = True) -> tuple[EditPlan | None, str | None]:
+def _validate_written_plan(
+    output_plan_path: Path,
+    check_files: bool = True,
+    fetcher: DriveMediaFetcher | None = None,
+) -> tuple[EditPlan | None, str | None]:
     """Validate *output_plan_path* in Python and return (EditPlan, error_message)."""
     if not output_plan_path.exists():
         return None, f"File `{output_plan_path}` was not saved. Call `save_edit_plan(plan_json)` to write it."
@@ -168,8 +172,9 @@ def _validate_written_plan(output_plan_path: Path, check_files: bool = True) -> 
 
     if check_files:
         root = Path(plan.source_dir)
-        fetcher = DriveMediaFetcher.from_env()
+        active_fetcher = fetcher if fetcher is not None else DriveMediaFetcher.from_env()
         missing: list[str] = []
+        drive_warned = False
         for scene in plan.scenes:
             for label, src in [
                 (scene.id, scene.resolve_source_path(root)),
@@ -177,8 +182,19 @@ def _validate_written_plan(output_plan_path: Path, check_files: bool = True) -> 
             ]:
                 if src.exists():
                     continue
-                if fetcher is not None and fetcher.has_remote(src.name):
-                    continue
+                if active_fetcher is not None:
+                    try:
+                        if active_fetcher.has_remote(src.name):
+                            continue
+                    except Exception as exc:
+                        if not drive_warned:
+                            print(
+                                f"[director] Warning: Google Drive check unavailable ({exc}); "
+                                f"skipping remote existence check for missing local clip(s).",
+                                flush=True,
+                            )
+                            drive_warned = True
+                        continue
                 missing.append(f"{label}: missing {src}")
         if missing:
             return None, (
@@ -356,6 +372,8 @@ def _run_agy_cli_session(
         f"output a brief 1-sentence progress note summarizing what you're doing next."
     )
 
+    session_fetcher = DriveMediaFetcher.from_env() if check_files else None
+
     def _invoke_and_validate(prompt_text: str, continue_session: bool) -> EditPlan:
         cur_prompt = prompt_text
         cont = continue_session
@@ -370,7 +388,7 @@ def _run_agy_cli_session(
                 agy_bin=resolved_agy,
             )
             run_agy_subprocess(cmd, stream_output=True)
-            plan, err = _validate_written_plan(output_plan_path, check_files=check_files)
+            plan, err = _validate_written_plan(output_plan_path, check_files=check_files, fetcher=session_fetcher)
             if plan is not None:
                 return plan
             if attempt >= max_validation_retries:

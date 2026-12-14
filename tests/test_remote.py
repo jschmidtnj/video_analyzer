@@ -127,3 +127,28 @@ def test_exporter_auto_fetches_and_cleans_remote_cache(tmp_path: Path) -> None:
     assert result.clip_paths[0].exists()
     # Temporary remote cache is automatically cleaned up after export
     assert not (out_dir / ".stitch_cache" / ".remote_cache").exists()
+
+
+def test_gdrive_retry_on_rate_limit() -> None:
+    import subprocess
+
+    from video_director.remote import _run_gdrive_with_retry
+
+    calls = 0
+
+    def fake_run(cmd, capture_output=True, text=True, check=False):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="googleapi: Error 403: rateLimitExceeded")
+        return subprocess.CompletedProcess(cmd, 0, stdout='[{"id":"1","name":"a.insv"}]', stderr="")
+
+    with (
+        patch("video_director.remote.subprocess.run", side_effect=fake_run),
+        patch("video_director.remote.time.sleep") as mock_sleep,
+    ):
+        proc = _run_gdrive_with_retry(["gdrive", "readonly", "ls", "abc"], max_retries=3, base_delay=0.1)
+
+    assert proc.returncode == 0
+    assert calls == 3
+    assert mock_sleep.call_count == 2

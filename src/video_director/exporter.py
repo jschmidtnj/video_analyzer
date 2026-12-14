@@ -509,13 +509,18 @@ def build_ffmpeg_xfade_command(
     for p in clip_paths:
         cmd.extend(["-i", str(p)])
 
-    actual_durs = [_probe_video_duration(p, sc.duration) for p, sc in zip(clip_paths, scenes)]
+    raw_durs = [_probe_video_duration(p, sc.duration) for p, sc in zip(clip_paths, scenes)]
+    # Snap each clip's duration down to an exact integer number of output frames and trim
+    # both video and audio to that exact duration so xfade and acrossfade stay 100% locked
+    # with zero cumulative A/V drift across arbitrary numbers of clips.
+    actual_durs = [max(1.0 / fps, math.floor(d * fps) / fps) for d in raw_durs]
     v_filters = [
-        f"[{i}:v]fps={fps:.3f},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v{i}]" for i in range(len(clip_paths))
+        f"[{i}:v]fps={fps:.3f},format=yuv420p,trim=0:{d:.6f},settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
+        for i, d in enumerate(actual_durs)
     ]
     a_filters = [
-        f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]"
-        for i in range(len(clip_paths))
+        f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{d:.6f},asetpts=PTS-STARTPTS[a{i}]"
+        for i, d in enumerate(actual_durs)
     ]
 
     cur_v, cur_a = "v0", "a0"
@@ -527,12 +532,12 @@ def build_ffmpeg_xfade_command(
         else:
             xfade_name = "fadeblack" if t_mode == "fade_black" else "fade"
             dur = min(transition_sec, max(0.1, actual_durs[i - 1] * 0.25), max(0.1, actual_durs[i] * 0.25))
-        offset = max(0.0, running_dur - dur - 0.02)
+        offset = max(0.0, running_dur - dur)
         next_v, next_a = f"xv{i}", f"xa{i}"
         v_filters.append(
-            f"[{cur_v}][v{i}]xfade=transition={xfade_name}:duration={dur:.3f}:offset={offset:.3f}[{next_v}]"
+            f"[{cur_v}][v{i}]xfade=transition={xfade_name}:duration={dur:.6f}:offset={offset:.6f}[{next_v}]"
         )
-        a_filters.append(f"[{cur_a}][a{i}]acrossfade=d={dur:.3f}[{next_a}]")
+        a_filters.append(f"[{cur_a}][a{i}]acrossfade=d={dur:.6f}[{next_a}]")
         cur_v, cur_a = next_v, next_a
         running_dur = offset + actual_durs[i]
 

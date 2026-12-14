@@ -959,9 +959,28 @@ def test_smooth_yaw_jitter_series_cancels_oscillation_and_preserves_turn() -> No
     assert len(jitter) == n
 
     # Subtracting jitter from the raw cumulative trajectory should recover the smooth linear turn
-    # (away from boundaries) with drastically reduced oscillation.
-    interior_err = [abs((cum_true[i] - jitter[i]) - 0.5 * i) for i in range(15, n - 15)]
-    assert max(interior_err) < 0.5
+    # (away from >2*sigma boundary padding) with drastically reduced oscillation.
+    interior_err = [abs((cum_true[i] - jitter[i]) - 0.5 * i) for i in range(30, n - 30)]
+    assert max(interior_err) < 0.25
 
     # Very short sequences return zeros safely
     assert smooth_yaw_jitter_series([0.0, 1.0, -1.0]) == [0.0, 0.0, 0.0]
+
+
+def test_xfade_filtergraph_locks_video_and_audio_durations(tmp_path: Path) -> None:
+    from video_director.exporter import build_ffmpeg_xfade_command
+
+    scenes = [
+        PlannedScene(id="s1", source_file="a.mp4", start=0.0, end=5.0, transition="cut"),
+        PlannedScene(id="s2", source_file="b.mp4", start=0.0, end=6.0, transition="crossfade"),
+        PlannedScene(id="s3", source_file="c.mp4", start=0.0, end=4.0, transition="cut"),
+    ]
+    clips = [tmp_path / f"0{i}_s{i}.mp4" for i in range(1, 4)]
+    cmd = build_ffmpeg_xfade_command(clips, scenes, tmp_path / "stitched.mp4", fps=30.0)
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # Both video and audio must be trimmed to exact matching frame-aligned durations
+    assert "trim=0:5.000000" in fc
+    assert "apad,atrim=0:5.000000" in fc
+    # Offset must equal running_dur - dur (no -0.02s video drift)
+    assert "xfade=transition=fade:duration=0.500000:offset=4.500000" in fc
+    assert "acrossfade=d=0.500000" in fc

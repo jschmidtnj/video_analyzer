@@ -320,6 +320,7 @@ def _run_agy_cli_session(
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
+    max_qa_rounds: int = 2,
     max_validation_retries: int = 2,
     check_files: bool = True,
     agy_bin: str = "agy",
@@ -369,14 +370,24 @@ def _run_agy_cli_session(
 
     plan = _invoke_and_validate(cli_prompt, continue_session=False)
 
-    if enable_preview_qa:
+    if enable_preview_qa and max_qa_rounds > 0:
         from video_director.framing import find_speech_boundary_issues
 
         p_dir = previews_dir or (output_plan_path.parent / "previews")
-        preview_files = render_previews(plan, output_dir=p_dir)
-        contact_sheets = sorted(p_dir.glob("contact_sheet*.jpg"))
-        speech_issues = find_speech_boundary_issues(plan, catalog_path=catalog_path)
-        if contact_sheets or speech_issues:
+        for qa_round in range(1, max_qa_rounds + 1):
+            for stale_sheet in p_dir.glob("contact_sheet*.jpg"):
+                stale_sheet.unlink(missing_ok=True)
+            preview_files = render_previews(plan, output_dir=p_dir)
+            contact_sheets = sorted(p for p in preview_files if p.name.startswith("contact_sheet"))
+            speech_issues = find_speech_boundary_issues(plan, catalog_path=catalog_path)
+            if not contact_sheets and not speech_issues:
+                break
+            print(
+                f"[director] Visual QA round {qa_round}/{max_qa_rounds} "
+                f"({len(contact_sheets)} contact sheet(s), {len(speech_issues)} speech warning(s))...",
+                flush=True,
+            )
+
             sheet_paths = ", ".join(str(p) for p in contact_sheets)
             speech_block = ""
             if speech_issues:
@@ -389,20 +400,51 @@ def _run_agy_cli_session(
                     "\n\n**Speech-boundary warnings (fix these trim points to natural pauses with ~0.15s margin):**\n"
                     + "\n".join(lines)
                 )
+
+            if qa_round == 1:
+                round_guidance = (
+                    "Critique this edit like a senior editor across three checks:\n"
+                    "1. **Clip quality & story arc:** Drop mundane, weak, or redundant shots (plain walls, "
+                    "feet/pavement, parking lots, awkward indoor angles, dark/empty lead-ins, or near-duplicate "
+                    "back-to-back shots) and replace them with stronger moments from the catalog. Weight standout "
+                    "highlights with more screen time and make sure the opening and closing shots feel memorable.\n"
+                    "2. **Framing, obstructions & motion (inspect BOTH Start left and End right of every tile):** "
+                    "Fix off-subject drift, cropped faces, straps/shirts/hands/railings, or panning onto bystanders. "
+                    "When clearing an obstruction on a 360° shot, run `peek-clip` at BOTH start and end timestamps "
+                    "to read exact clean angles instead of guessing. Prefer locked-off or subtle push-in framing on "
+                    "close-up dialogue, and account for `flow-state` horizon leveling (neutral-to-positive pitch on "
+                    'handheld human shots; negative pitch and `"color_grade": "underwater"` on underwater shots).\n'
+                    "3. **Timing & speech:** Trim past dead/dark lead-ins, fix any speech-boundary warnings below so "
+                    "no clip cuts mid-sentence, and keep total duration within ±5% of the target."
+                )
+            else:
+                round_guidance = (
+                    "Verify every change from the previous round on these newly rendered contact sheets:\n"
+                    "- Confirm that previously flagged obstructions, dark edges, cropped faces, and speech cuts are "
+                    "fully resolved and no new defects were introduced.\n"
+                    "- **Only edit scenes with a genuine remaining defect** — do not churn scenes that already look "
+                    "strong. If the cut is clean and well-paced, leave the file untouched and confirm it is ready."
+                )
             qa_prompt = (
-                f"I rendered `.lrv` proxy previews into `{p_dir}` ({len(preview_files)} files). "
-                f"Please inspect the contact sheet image(s): {sheet_paths} "
+                f"[Visual QA Round {qa_round}/{max_qa_rounds}] Rendered `.lrv` proxy previews into `{p_dir}` "
+                f"({len(preview_files)} files). Inspect the contact sheet image(s): {sheet_paths} "
                 f"(animated `[PAN]` tiles show Start left -> End right).\n\n"
-                f"Check every tile for off-subject angles, cropped faces, awkward horizons, or dark/obstructed shots. "
-                f"If any 360° tile points off-subject or hits a shoulder/harness, run "
+                f"{round_guidance}\n"
+                f"For any 360° tile that needs a better angle, run "
                 f"`poetry run video-director peek-clip {source_dir}/<source_file> --t <sec> -o {p_dir}/peek_<scene_id>.jpg` "
-                f"and read that 2x2 compass image (labeled 0°/+90°/180°/-90°) to pick the exact yaw instead of guessing."
+                f"and read the 2x2 compass image (0°/+90°/180°/-90°) instead of guessing."
                 f"{speech_block}\n\n"
-                f"If any scene needs fixing, update `{output_plan_path}` directly; otherwise confirm it looks good."
+                f"If any scene needs fixing, update `{output_plan_path}` directly; otherwise leave it untouched and confirm."
             )
-            before_mtime = output_plan_path.stat().st_mtime_ns
+            before_json = output_plan_path.read_text(encoding="utf-8")
             plan = _invoke_and_validate(qa_prompt, continue_session=True)
-            if output_plan_path.stat().st_mtime_ns != before_mtime:
+            after_json = output_plan_path.read_text(encoding="utf-8")
+            if after_json == before_json and not find_speech_boundary_issues(plan, catalog_path=catalog_path):
+                print(f"[director] Visual QA converged after round {qa_round} (no further edits).", flush=True)
+                break
+            if qa_round == max_qa_rounds:
+                for stale_sheet in p_dir.glob("contact_sheet*.jpg"):
+                    stale_sheet.unlink(missing_ok=True)
                 render_previews(plan, output_dir=p_dir)
 
     return plan
@@ -421,6 +463,7 @@ def run_director_agent(
     runner: DirectorRunner = "cli",
     previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
+    max_qa_rounds: int = 2,
     max_validation_retries: int = 2,
     check_files: bool = True,
     stream_output: bool = True,
@@ -444,6 +487,7 @@ def run_director_agent(
             thinking_level=thinking_level,
             previews_dir=previews_dir,
             enable_preview_qa=enable_preview_qa,
+            max_qa_rounds=max_qa_rounds,
             max_validation_retries=max_validation_retries,
             check_files=check_files,
         )
@@ -477,6 +521,7 @@ def run_refine_agent(
     runner: DirectorRunner = "cli",
     previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
+    max_qa_rounds: int = 2,
     check_files: bool = True,
     stream_output: bool = True,
 ) -> EditPlan:
@@ -500,6 +545,7 @@ def run_refine_agent(
             thinking_level=thinking_level,
             previews_dir=previews_dir,
             enable_preview_qa=enable_preview_qa,
+            max_qa_rounds=max_qa_rounds,
             check_files=check_files,
         )
     return asyncio.run(

@@ -141,6 +141,13 @@ def cmd_plan_edit(
         "--preview-qa/--no-preview-qa",
         help="Render contact_sheet.jpg and let the agent visually inspect & refine framing.",
     ),
+    qa_rounds: int = typer.Option(
+        2,
+        "--qa-rounds",
+        min=0,
+        max=5,
+        help="Max autonomous visual + speech QA refinement rounds (exits early once clean; default 2).",
+    ),
 ) -> None:
     """Run the Director Agent via the official Google Antigravity Python SDK to generate edit_plan.json."""
     load_dotenv()
@@ -176,6 +183,7 @@ def cmd_plan_edit(
         runner=runner,  # type: ignore[arg-type]
         previews_dir=previews_dir,
         enable_preview_qa=preview_qa,
+        max_qa_rounds=qa_rounds,
     )
     console.print(
         f"\n[bold green]Edit plan ready:[/bold green] {output} "
@@ -208,6 +216,13 @@ def cmd_refine_edit(
     preview_qa: bool = typer.Option(
         True, "--preview-qa/--no-preview-qa", help="Re-render contact sheets and let the agent inspect changes."
     ),
+    qa_rounds: int = typer.Option(
+        2,
+        "--qa-rounds",
+        min=0,
+        max=5,
+        help="Max autonomous visual + speech QA refinement rounds (exits early once clean; default 2).",
+    ),
 ) -> None:
     """Iteratively refine an existing edit_plan.json using the Antigravity Director Agent."""
     load_dotenv()
@@ -225,6 +240,7 @@ def cmd_refine_edit(
         runner=runner,  # type: ignore[arg-type]
         previews_dir=previews_dir,
         enable_preview_qa=preview_qa,
+        max_qa_rounds=qa_rounds,
     )
     target = output or plan_path
     console.print(

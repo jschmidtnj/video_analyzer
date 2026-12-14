@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
-import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +11,19 @@ from typing import Literal
 
 from pydantic import ValidationError
 
+from video_director.agy_runner import (
+    _format_agy_stream_event as _format_agy_stream_event,
+)
+from video_director.agy_runner import (
+    _parse_agy_stream_event as _parse_agy_stream_event,
+)
+from video_director.agy_runner import (
+    build_agy_cli_command as build_agy_cli_command,
+)
+from video_director.agy_runner import (
+    resolve_agy_bin,
+    run_agy_subprocess,
+)
 from video_director.catalog import (
     MediaCatalog,
     format_inspected_clips,
@@ -301,232 +312,6 @@ async def run_director_agent_async(
     )
 
 
-def build_agy_cli_command(
-    prompt: str,
-    model: str = DEFAULT_DIRECTOR_MODEL,
-    thinking_level: str = DEFAULT_THINKING_LEVEL,
-    add_dirs: list[Path] | None = None,
-    continue_session: bool = False,
-    stream_json: bool = True,
-    agy_bin: str = "agy",
-) -> list[str]:
-    """Build a headless `agy -p` command that uses the user's Antigravity/Google AI subscription."""
-    cmd = [agy_bin]
-    if continue_session:
-        cmd.append("-c")
-    cmd.extend(
-        [
-            "-p",
-            prompt,
-            "--model",
-            model,
-            "--effort",
-            thinking_level.lower(),
-            "--mode",
-            "accept-edits",
-            "--settings",
-            json.dumps({"permissions": {"allow": ["command(poetry run video-director *)"]}}),
-        ]
-    )
-    if stream_json:
-        cmd.extend(["--output-format", "stream-json"])
-    for d in add_dirs or []:
-        cmd.extend(["--add-dir", str(d)])
-    return cmd
-
-
-def _short_log_path(raw_path: object) -> str:
-    text = str(raw_path or "")
-    try:
-        cwd_prefix = str(Path.cwd()) + "/"
-        if text.startswith(cwd_prefix):
-            return text[len(cwd_prefix) :]
-    except Exception:
-        pass
-    return text
-
-
-def _format_agy_tool_detail(tool_name: str, tool_info: dict, state: str) -> str:
-    params = tool_info.get("parameters")
-    if not isinstance(params, dict):
-        params = {}
-
-    detail = tool_name
-    path_val = params.get("Path") or params.get("TargetFile") or params.get("AbsolutePath") or params.get("path")
-    cmd_val = params.get("CommandLine") or params.get("command")
-    query_val = params.get("Query") or params.get("Pattern") or params.get("query")
-    dir_val = params.get("SearchPath") or params.get("DirectoryPath") or params.get("SearchDirectory")
-
-    if cmd_val:
-        cmd_clean = " ".join(str(cmd_val).split())
-        if len(cmd_clean) > 180:
-            cmd_clean = cmd_clean[:177] + "..."
-        detail = f"{tool_name}: {cmd_clean}"
-    elif path_val:
-        short_p = _short_log_path(path_val)
-        start_l = params.get("StartLine")
-        end_l = params.get("EndLine")
-        if start_l is not None and end_l is not None:
-            line_info = f" (L{start_l}-{end_l})"
-        elif start_l is not None:
-            line_info = f" (L{start_l}+)"
-        else:
-            line_info = ""
-        detail = f"{tool_name} {short_p}{line_info}"
-    elif query_val or dir_val:
-        parts = []
-        if query_val:
-            parts.append(f'"{str(query_val)[:80]}"')
-        if dir_val:
-            parts.append(f"in {_short_log_path(dir_val)}")
-        detail = f"{tool_name} {' '.join(parts)}"
-    elif params:
-        kv_parts = []
-        for k, v in params.items():
-            s = " ".join(str(v).split())
-            if len(s) > 60:
-                s = f"<{len(s)} chars>"
-            kv_parts.append(f"{k}={s}")
-        joined = ", ".join(kv_parts)
-        if len(joined) > 160:
-            joined = joined[:157] + "..."
-        detail = f"{tool_name}({joined})"
-
-    if state in ("DONE", "ERROR"):
-        out = tool_info.get("error") or tool_info.get("output")
-        if isinstance(out, str) and out.strip():
-            out_clean = " ".join(out.split())
-            if len(out_clean) > 140:
-                out_clean = out_clean[:137] + "..."
-            detail = f"{detail} -> {out_clean}"
-    return detail
-
-
-def _parse_agy_stream_event(line: str, include_result_body: bool = True) -> tuple[str | None, bool]:
-    """Parse one `agy --output-format stream-json` NDJSON line into `(text, is_inline_delta)`."""
-    stripped = line.strip()
-    if not stripped:
-        return None, False
-    try:
-        ev = json.loads(stripped)
-    except json.JSONDecodeError:
-        return stripped, False
-    if not isinstance(ev, dict):
-        return stripped, False
-
-    ev_type = str(ev.get("event") or ev.get("type") or "")
-
-    # agy 1.5+ native stream-json schema: init / step_update / result
-    if ev_type == "init":
-        cid = ev.get("conversation_id", "")
-        init_info = ev.get("init") if isinstance(ev.get("init"), dict) else {}
-        model_name = init_info.get("model", "")
-        model_str = f" model={model_name}" if model_name else ""
-        return f"[agy init] conversation={cid}{model_str}", False
-
-    if ev_type == "step_update":
-        su = ev.get("step_update")
-        if isinstance(su, dict):
-            delta = su.get("text_delta")
-            if isinstance(delta, str) and delta:
-                return delta, True
-            step_type = str(su.get("step_type") or "")
-            state = str(su.get("state") or "")
-            idx = su.get("step_index", "?")
-            dur = su.get("duration_seconds")
-            dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
-
-            if step_type == "agent_response" and state == "DONE":
-                usage = su.get("usage") if isinstance(su.get("usage"), dict) else {}
-                think_tok = usage.get("thinking_tokens")
-                out_tok = usage.get("output_tokens")
-                if think_tok or out_tok:
-                    tok_parts = []
-                    if think_tok:
-                        tok_parts.append(f"{think_tok} think")
-                    if out_tok:
-                        tok_parts.append(f"{out_tok} out")
-                    return f"[agy #{idx}] model [DONE]{dur_str} — {', '.join(tok_parts)} tok", False
-                return None, False
-
-            if step_type and step_type not in ("user_input", "agent_response") and state in ("ACTIVE", "DONE", "ERROR"):
-                tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                tool_name = str(su.get("tool_name") or tool_info.get("name") or "")
-                if tool_name and tool_info:
-                    extra_str = f" — {_format_agy_tool_detail(tool_name, tool_info, state)}"
-                else:
-                    extra = tool_name or su.get("summary") or su.get("command") or su.get("path") or ""
-                    extra_str = f" — {str(extra)[:140]}" if extra else ""
-                return f"[agy #{idx}] {step_type} [{state}]{dur_str}{extra_str}", False
-        return None, False
-
-    if ev_type == "result":
-        res = ev.get("result")
-        if isinstance(res, dict):
-            status = res.get("status", "DONE")
-            turns = res.get("num_turns", "?")
-            dur = res.get("duration_seconds")
-            dur_str = f"{dur:.1f}s" if isinstance(dur, (int, float)) else "?"
-            usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
-            tok_str = ""
-            if usage.get("total_tokens"):
-                tok_str = (
-                    f" tokens(in={usage.get('input_tokens', 0)}, "
-                    f"out={usage.get('output_tokens', 0)}, "
-                    f"think={usage.get('thinking_tokens', 0)})"
-                )
-            header = f"[agy result] status={status} turns={turns} duration={dur_str}{tok_str}"
-            resp = res.get("response")
-            if include_result_body and isinstance(resp, str) and resp.strip():
-                return f"{header}\n{resp.strip()}", False
-            return header, False
-
-    if ev_type in ("error",):
-        return f"[agy error] {ev.get('message') or ev.get('error') or stripped}", False
-
-    return None, False
-
-
-def _format_agy_stream_event(line: str) -> str | None:
-    """Format a single `agy --output-format stream-json` NDJSON line into concise live progress text."""
-    text, _ = _parse_agy_stream_event(line)
-    return text
-
-
-def _run_agy_subprocess(cmd: list[str], stream_output: bool = True) -> None:
-    """Run `agy` streaming formatted NDJSON progress lines live to stdout."""
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    assert proc.stdout is not None
-    in_text_stream = False
-    saw_text_delta = False
-    for line in proc.stdout:
-        if stream_output:
-            text, is_delta = _parse_agy_stream_event(line, include_result_body=not saw_text_delta)
-            if text:
-                if is_delta:
-                    sys.stdout.write(text)
-                    in_text_stream = not text.endswith("\n")
-                    saw_text_delta = True
-                else:
-                    if in_text_stream:
-                        sys.stdout.write("\n")
-                        in_text_stream = False
-                    sys.stdout.write(text + "\n")
-                sys.stdout.flush()
-    if stream_output and in_text_stream:
-        sys.stdout.write("\n")
-        sys.stdout.flush()
-    rc = proc.wait()
-    if rc != 0:
-        raise subprocess.CalledProcessError(rc, cmd)
-
-
 def _run_agy_cli_session(
     catalog_path: Path,
     output_plan_path: Path,
@@ -540,15 +325,7 @@ def _run_agy_cli_session(
     agy_bin: str = "agy",
 ) -> EditPlan:
     """Run the Director Agent via Antigravity CLI (`agy -p`) using subscription OAuth instead of API credits."""
-    resolved_agy = shutil.which(agy_bin)
-    if resolved_agy is None:
-        for d in (Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
-            cand = d / agy_bin
-            if cand.exists():
-                resolved_agy = str(cand)
-                break
-    if resolved_agy is None:
-        raise RuntimeError(f"`{agy_bin}` not found on PATH. Install the Antigravity CLI (`agy`) or use `--runner sdk`.")
+    resolved_agy = resolve_agy_bin(agy_bin)
 
     catalog = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
     source_dir = Path(catalog.source_dir).resolve()
@@ -578,7 +355,7 @@ def _run_agy_cli_session(
                 stream_json=True,
                 agy_bin=resolved_agy,
             )
-            _run_agy_subprocess(cmd, stream_output=True)
+            run_agy_subprocess(cmd, stream_output=True)
             plan, err = _validate_written_plan(output_plan_path, check_files=check_files)
             if plan is not None:
                 return plan
@@ -593,11 +370,25 @@ def _run_agy_cli_session(
     plan = _invoke_and_validate(cli_prompt, continue_session=False)
 
     if enable_preview_qa:
+        from video_director.framing import find_speech_boundary_issues
+
         p_dir = previews_dir or (output_plan_path.parent / "previews")
         preview_files = render_previews(plan, output_dir=p_dir)
         contact_sheets = sorted(p_dir.glob("contact_sheet*.jpg"))
-        if contact_sheets:
+        speech_issues = find_speech_boundary_issues(plan, catalog_path=catalog_path)
+        if contact_sheets or speech_issues:
             sheet_paths = ", ".join(str(p) for p in contact_sheets)
+            speech_block = ""
+            if speech_issues:
+                lines = [
+                    f"  - #{it.scene_index:02d} `{it.scene_id}` cuts {it.edge} at {it.cut_time:.1f}s "
+                    f'inside [{it.phrase_start:.1f}-{it.phrase_end:.1f}s] "{it.phrase_text}"'
+                    for it in speech_issues
+                ]
+                speech_block = (
+                    "\n\n**Speech-boundary warnings (fix these trim points to natural pauses with ~0.15s margin):**\n"
+                    + "\n".join(lines)
+                )
             qa_prompt = (
                 f"I rendered `.lrv` proxy previews into `{p_dir}` ({len(preview_files)} files). "
                 f"Please inspect the contact sheet image(s): {sheet_paths} "
@@ -605,7 +396,8 @@ def _run_agy_cli_session(
                 f"Check every tile for off-subject angles, cropped faces, awkward horizons, or dark/obstructed shots. "
                 f"If any 360° tile points off-subject or hits a shoulder/harness, run "
                 f"`poetry run video-director peek-clip {source_dir}/<source_file> --t <sec> -o {p_dir}/peek_<scene_id>.jpg` "
-                f"and read that 2x2 compass image (labeled 0°/+90°/180°/-90°) to pick the exact yaw instead of guessing. "
+                f"and read that 2x2 compass image (labeled 0°/+90°/180°/-90°) to pick the exact yaw instead of guessing."
+                f"{speech_block}\n\n"
                 f"If any scene needs fixing, update `{output_plan_path}` directly; otherwise confirm it looks good."
             )
             before_mtime = output_plan_path.stat().st_mtime_ns
@@ -723,3 +515,67 @@ def run_refine_agent(
             stream_output=stream_output,
         )
     )
+
+
+def audit_exported_plan(
+    plan_path: Path,
+    exports_dir: Path,
+    model: str = DEFAULT_DIRECTOR_MODEL,
+    thinking_level: str = DEFAULT_THINKING_LEVEL,
+    check_files: bool = True,
+    agy_bin: str = "agy",
+) -> tuple[EditPlan, list[int]]:
+    """Visually QA post-export horizon-leveled contact sheets via `agy` and return (updated_plan, changed_1based_indices)."""
+    from video_director.exporter import render_export_contact_sheets
+    from video_director.preview import safe_slug
+
+    resolved_agy = resolve_agy_bin(agy_bin, hint="Install the Antigravity CLI (`agy`) to run audit-export.")
+
+    before_plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    sheets = sorted(exports_dir.glob("export_contact_sheet*.jpg"))
+    if not sheets:
+        clips = [exports_dir / f"{i:02d}_{safe_slug(sc.id)}.mp4" for i, sc in enumerate(before_plan.scenes, start=1)]
+        sheets = render_export_contact_sheets(before_plan, clips, output_dir=exports_dir)
+    if not sheets:
+        raise FileNotFoundError(
+            f"No exported clips or export_contact_sheet*.jpg found in {exports_dir}. Run `export-clips` first."
+        )
+
+    sheet_paths = ", ".join(str(p) for p in sheets)
+    source_dir = Path(before_plan.source_dir).resolve()
+    add_dirs = [source_dir] if source_dir.exists() else []
+
+    audit_prompt = (
+        f"Audit the actual horizon-leveled (`flow-state`) post-export contact sheet(s): {sheet_paths}.\n\n"
+        f"Every tile shows Start (left) -> End (right) of the real exported MP4 clip. "
+        f"Because `flow-state` levels pitch to true gravity, check EVERY tile for:\n"
+        f"1. **Chest-level or cropped faces** on handheld/selfie-stick human shots -> lift `pitch` (often to `+8°`..`+24°`) and widen `fov` up to `98°-100°` so full faces and headroom are comfortably in frame.\n"
+        f'2. **Underwater / overlook pitch inversion** (e.g. aimed up at water surface or sky instead of reef/fish below) -> lower `pitch` to `-15°`..`-35°` and set `"color_grade": "underwater"` on cyan/blue underwater shots.\n'
+        f"3. **Foreground obstructions or off-subject drift** -> adjust `yaw`/`pitch` keyframes.\n\n"
+        f"IMPORTANT: Keep `start` and `end` unchanged on flagged scenes whenever possible so `.stitch_cache` is reused "
+        f"(making re-export take ~5s/clip instead of re-stitching). Leave well-framed scenes completely untouched. "
+        f"Update `{plan_path}` directly with your fixes, or confirm all scenes look good."
+    )
+
+    cmd = build_agy_cli_command(
+        prompt=audit_prompt,
+        model=model,
+        thinking_level=thinking_level,
+        add_dirs=add_dirs,
+        continue_session=False,
+        stream_json=True,
+        agy_bin=resolved_agy,
+    )
+    run_agy_subprocess(cmd, stream_output=True)
+    updated_plan, err = _validate_written_plan(plan_path, check_files=check_files)
+    if updated_plan is None:
+        raise ValueError(f"Post-export audit wrote invalid EditPlan:\n{err}")
+
+    changed: list[int] = []
+    if len(updated_plan.scenes) != len(before_plan.scenes):
+        changed = list(range(1, len(updated_plan.scenes) + 1))
+    else:
+        for idx, (old_sc, new_sc) in enumerate(zip(before_plan.scenes, updated_plan.scenes), start=1):
+            if old_sc.model_dump() != new_sc.model_dump():
+                changed.append(idx)
+    return updated_plan, changed

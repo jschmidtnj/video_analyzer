@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import re
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -199,13 +198,11 @@ def render_previews(
 
 
 def _resolve_ffmpeg(ffmpeg_bin: str) -> str:
-    found = shutil.which(ffmpeg_bin)
+    from video_director.stitcher import resolve_binary
+
+    found = resolve_binary(ffmpeg_bin, fallback_dirs=(Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
     if found:
         return found
-    for d in (Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
-        cand = d / ffmpeg_bin
-        if cand.exists() and cand.is_file():
-            return str(cand)
     raise RuntimeError(f"`{ffmpeg_bin}` not found on PATH. Install it with `brew install ffmpeg`.")
 
 

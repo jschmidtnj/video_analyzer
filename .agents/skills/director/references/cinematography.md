@@ -23,9 +23,12 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
 - **Transitions:** Use `cut` within the same sequence and `crossfade` (or `fade_black` for major section/time shifts) between distinct sections.
 
 ## 4. 360° Camera Craft & Seam Hygiene
-- **Keep pans gentle (`4–10°/s`):** Prefer slow, deliberate 2-keyframe pans; avoid jarring whip-pans (`>12°/s`).
+- **Vary camera motion (don't pan every single shot):**
+  - Use **locked-off frames or subtle slow push-ins** (`fov 96° → 92°` with fixed `yaw`/`pitch`) for intimate close-up dialogue, portraits, and couple reactions so both faces stay comfortably centered instead of drifting off-frame.
+  - Reserve gentle 2-keyframe yaw pans (`4–10°/s`) for establishing vistas, moving action, and reveals; avoid jarring whip-pans (`>12°/s`).
 - **Stay clear of the dual-lens seam (`yaw = ±90°`, `75°–105°`):** Avoid parking close objects, faces, or uniform backgrounds in `75°–105°` where dual lenses meet; prefer angles near `0°` or `±180°`.
 - **Keep FOV natural (`84°–102°`):** Avoid `fov > 104°`, which stretches faces and vertical lines near the frame edges.
+- **Underwater color recovery:** Set `"color_grade": "underwater"` on cyan/blue underwater clips to gently restore warm reef tones and contrast during export.
 - **Protect headroom & account for `flow-state` horizon leveling:**
   - Raw `.lrv` previews and `*_analysis.json` coordinates are **not** gyro-leveled, whereas final `flow-state` export levels `pitch=0°` to true gravity.
   - When a 360° camera is handheld or on a selfie stick at waist/chest height, `pitch=0°` in the leveled export points at chest level and negative pitch (`-8°` to `-14°`) crops off faces — even if the tilted `.lrv` preview showed faces! For handheld/walking shots of people, prefer neutral-to-upward pitch (`0°` to `+12°`, lifting by `+4°` to `+10°` for close-up people with `h >= 45°`) so faces and headroom survive horizon leveling.
@@ -40,4 +43,4 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
   2. **Foreground occlusions** (hands, mounts, straps, walls, unintended bystanders).
   3. **Seam artifacts** (visible vertical line near `±90°`) and **visual variety** (no consecutive duplicate angles or monotonous stretches).
 - Whenever a 360° tile points off-subject or hits an obstruction, run `video-director peek-clip` to read the exact yaw from the labeled 4-view compass (`0° / +90° / 180° / -90°`) instead of guessing.
-- After `export-clips`, inspect the automatically generated `exports/export_contact_sheet*.jpg` (rendered from the actual horizon-leveled `.mp4` clips). If any scene's pitch shifted under `flow-state`, adjust `edit_plan.json` and re-run `export-clips --stitch` — it reuses `.stitch_cache` and completes in ~2 minutes.
+- After `export-clips`, inspect the automatically generated `exports/export_contact_sheet*.jpg` (or run `poetry run video-director audit-export <plan> --exports-dir <exports_dir>`). If any scene's pitch shifted under `flow-state`, `audit-export` updates only the flagged scenes and re-exports/re-stitches them in ~1–2 minutes from `.stitch_cache`.

@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 import av
@@ -532,3 +534,100 @@ def estimate_equirect_yaw_jitter(
         sigma_sec=sigma_sec,
         max_offset_deg=max_offset_deg,
     )
+
+
+_INLINE_SPEECH_RE = re.compile(r"\[(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\]\s*([^\[]+)")
+
+
+@dataclass(frozen=True)
+class SpeechBoundaryIssue:
+    """A scene trim boundary (`start` or `end`) that cuts inside an active spoken phrase."""
+
+    scene_index: int
+    scene_id: str
+    edge: str  # "start" or "end"
+    cut_time: float
+    phrase_start: float
+    phrase_end: float
+    phrase_text: str
+
+
+def _extract_inline_speech_chunks(segments: list[dict]) -> list[tuple[float, float, str]]:
+    seen: dict[tuple[float, float], str] = {}
+    for seg in segments:
+        audio = seg.get("audio")
+        transcript = (audio.get("transcript") if isinstance(audio, dict) else seg.get("transcript")) or ""
+        for m in _INLINE_SPEECH_RE.finditer(transcript):
+            cs, ce, txt = float(m.group(1)), float(m.group(2)), m.group(3).strip()
+            if txt and ce > cs:
+                seen[(cs, ce)] = txt
+    return sorted(((cs, ce, txt) for (cs, ce), txt in seen.items()), key=lambda x: (x[0], x[1]))
+
+
+def find_speech_boundary_issues(
+    plan,
+    catalog_path: Path | None = None,
+    margin_sec: float = 0.05,
+) -> list[SpeechBoundaryIssue]:
+    """Return any video scenes whose `start` or `end` cuts inside an inline-timed spoken phrase.
+
+    Reads inline `[start-end]` transcript timings from *catalog_path* if provided, otherwise
+    from sibling `*_analysis.json` files next to each scene's `source_file` in `plan.source_dir`.
+    """
+    segments_by_file: dict[str, list[dict]] = {}
+    if catalog_path is not None and catalog_path.exists():
+        try:
+            cat_raw = json.loads(catalog_path.read_text(encoding="utf-8"))
+            for entry in cat_raw.get("entries") or []:
+                segments_by_file[entry["file"]] = entry.get("segments") or []
+        except Exception:
+            pass
+
+    source_root = Path(plan.source_dir)
+    issues: list[SpeechBoundaryIssue] = []
+
+    for idx, scene in enumerate(plan.scenes, start=1):
+        if scene.media_type not in ("video_360", "video_flat"):
+            continue
+        segs = segments_by_file.get(scene.source_file)
+        if segs is None:
+            src = scene.resolve_source_path(source_root)
+            analysis_path = src.with_name(f"{src.stem}_analysis.json")
+            if analysis_path.exists():
+                try:
+                    raw = json.loads(analysis_path.read_text(encoding="utf-8"))
+                    segs = raw.get("segments") or []
+                    segments_by_file[scene.source_file] = segs
+                except Exception:
+                    segs = []
+            else:
+                segs = []
+
+        chunks = _extract_inline_speech_chunks(segs)
+        for cs, ce, txt in chunks:
+            if cs + margin_sec < scene.start < ce - margin_sec:
+                issues.append(
+                    SpeechBoundaryIssue(
+                        scene_index=idx,
+                        scene_id=scene.id,
+                        edge="start",
+                        cut_time=scene.start,
+                        phrase_start=cs,
+                        phrase_end=ce,
+                        phrase_text=txt,
+                    )
+                )
+            if cs + margin_sec < scene.end < ce - margin_sec:
+                issues.append(
+                    SpeechBoundaryIssue(
+                        scene_index=idx,
+                        scene_id=scene.id,
+                        edge="end",
+                        cut_time=scene.end,
+                        phrase_start=cs,
+                        phrase_end=ce,
+                        phrase_text=txt,
+                    )
+                )
+
+    return issues

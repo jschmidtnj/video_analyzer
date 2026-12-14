@@ -984,3 +984,66 @@ def test_xfade_filtergraph_locks_video_and_audio_durations(tmp_path: Path) -> No
     # Offset must equal running_dur - dur (no -0.02s video drift)
     assert "xfade=transition=fade:duration=0.500000:offset=4.500000" in fc
     assert "acrossfade=d=0.500000" in fc
+
+
+def test_find_speech_boundary_issues_and_underwater_color_grade(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from video_director.cli import app
+    from video_director.exporter import UNDERWATER_COLOR_FILTER, build_ffmpeg_clip_command
+    from video_director.framing import find_speech_boundary_issues
+
+    # Create dummy source video + sibling analysis JSON with inline [start-end] speech timings
+    vid = tmp_path / "VID_clip.insv"
+    vid.write_bytes(b"fake")
+    analysis = {
+        "file": vid.name,
+        "type": "video_360",
+        "resolution": [1920, 960],
+        "summary": "test",
+        "segments": [
+            {
+                "start": 0.0,
+                "end": 15.0,
+                "description": "talking",
+                "audio": {
+                    "energy": 0.5,
+                    "has_speech": True,
+                    "transcript": "[2.0-5.0] Hello everyone. [7.0-11.0] See you on the other side.",
+                },
+            }
+        ],
+    }
+    (tmp_path / "VID_clip_analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+
+    # Scene cuts right inside [2.0-5.0] at start=3.0 and inside [7.0-11.0] at end=9.0
+    scene_cut = PlannedScene(
+        id="mid_cut",
+        source_file=vid.name,
+        media_type="video_360",
+        start=3.0,
+        end=9.0,
+        color_grade="underwater",
+    )
+    plan = EditPlan(project_name="speech_test", source_dir=str(tmp_path), scenes=[scene_cut])
+    issues = find_speech_boundary_issues(plan)
+    assert [(i.edge, i.phrase_start, i.phrase_end) for i in issues] == [
+        ("start", 2.0, 5.0),
+        ("end", 7.0, 11.0),
+    ]
+
+    # validate-plan warns by default and exits 1 with --strict-speech
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+    runner = CliRunner()
+    res_warn = runner.invoke(app, ["validate-plan", str(plan_file), "--no-check-files"])
+    assert res_warn.exit_code == 0, res_warn.output
+    assert "Speech boundary warning" in res_warn.output
+
+    res_strict = runner.invoke(app, ["validate-plan", str(plan_file), "--no-check-files", "--strict-speech"])
+    assert res_strict.exit_code == 1
+
+    # color_grade="underwater" injects the subtle underwater color balance filter
+    cmd = build_ffmpeg_clip_command(scene_cut, vid, tmp_path / "out.mp4", (1920, 1080), 30.0)
+    vf = cmd[cmd.index("-vf") + 1]
+    assert UNDERWATER_COLOR_FILTER in vf

@@ -461,14 +461,32 @@ def cmd_chat(
 @app.command("validate-plan")
 def cmd_validate_plan(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
+    catalog: Path | None = typer.Option(
+        None,
+        "--catalog",
+        "-c",
+        exists=True,
+        dir_okay=False,
+        help="Optional catalog.json for speech-boundary checks (falls back to *_analysis.json in source_dir).",
+    ),
     check_files: bool = typer.Option(True, "--check-files/--no-check-files", help="Verify source files exist on disk."),
+    check_speech: bool = typer.Option(
+        True,
+        "--check-speech/--no-check-speech",
+        help="Warn if any scene start/end cuts inside an inline-timed spoken phrase.",
+    ),
+    strict_speech: bool = typer.Option(
+        False,
+        "--strict-speech",
+        help="Exit non-zero if any speech-boundary mid-sentence cut is detected.",
+    ),
     drive_folder: str | None = typer.Option(
         None,
         "--drive-folder",
         help="Optional Google Drive folder ID/URL for archived clips (defaults to GDRIVE_MEDIA_FOLDER_ID in .env).",
     ),
 ) -> None:
-    """Validate an edit_plan.json against the EditPlan Pydantic schema."""
+    """Validate an edit_plan.json against the EditPlan schema, files, and speech boundaries."""
     load_dotenv()
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
     _print_plan_table(plan)
@@ -501,6 +519,20 @@ def cmd_validate_plan(
             for m in missing:
                 console.print(f"  - {m}")
             raise typer.Exit(code=1)
+
+    if check_speech:
+        from video_director.framing import find_speech_boundary_issues
+
+        issues = find_speech_boundary_issues(plan, catalog_path=catalog)
+        if issues:
+            console.print(f"[bold yellow]Speech boundary warning(s) ({len(issues)}):[/bold yellow]")
+            for it in issues:
+                console.print(
+                    f"  - #{it.scene_index:02d} [cyan]{it.scene_id}[/cyan] cuts {it.edge} at {it.cut_time:.1f}s "
+                    f'inside [{it.phrase_start:.1f}-{it.phrase_end:.1f}s] "{it.phrase_text}"'
+                )
+            if strict_speech:
+                raise typer.Exit(code=1)
 
     console.print("[bold green]Plan is valid.[/bold green]")
 
@@ -663,6 +695,66 @@ def cmd_export_clips(
 
     console.print(f"  Manifest:   [cyan]{result.manifest_path}[/cyan]")
     console.print(f"  Storyboard: [cyan]{result.storyboard_path}[/cyan]")
+
+
+@app.command("audit-export")
+def cmd_audit_export(
+    plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
+    exports_dir: Path = typer.Option(
+        Path("exports"),
+        "--exports-dir",
+        "-e",
+        help="Directory containing exported clips and export_contact_sheet*.jpg.",
+    ),
+    model: str = typer.Option(
+        DEFAULT_DIRECTOR_MODEL, "--model", "-m", help="Director model for post-export visual QA."
+    ),
+    thinking_level: str = typer.Option(
+        DEFAULT_THINKING_LEVEL, "--thinking", help="Thinking effort (minimal, low, medium, high)."
+    ),
+    re_export: bool = typer.Option(
+        True,
+        "--re-export/--no-re-export",
+        help="Automatically re-export changed clips from .stitch_cache and re-stitch the movie.",
+    ),
+    workers: int = typer.Option(3, "--workers", "-j", min=1, max=8, help="Concurrent export workers for re-export."),
+) -> None:
+    """Visually QA horizon-leveled export_contact_sheet*.jpg, fix flagged scenes, and fast re-export from cache."""
+    load_dotenv()
+    from video_director.director import audit_exported_plan
+    from video_director.exporter import export_editor_bundle
+    from video_director.preview import safe_slug
+    from video_director.stitcher import Insta360RsStitcher
+
+    updated_plan, changed = audit_exported_plan(
+        plan_path=plan_path,
+        exports_dir=exports_dir,
+        model=model,
+        thinking_level=thinking_level,
+    )
+    if not changed:
+        console.print("[bold green]Post-export audit passed — no framing fixes needed.[/bold green]")
+        return
+
+    console.print(f"[bold cyan]Updated {len(changed)} scene(s) in {plan_path}: {changed}[/bold cyan]")
+    for idx in changed:
+        if 1 <= idx <= len(updated_plan.scenes):
+            sc = updated_plan.scenes[idx - 1]
+            clip = exports_dir / f"{idx:02d}_{safe_slug(sc.id)}.mp4"
+            if clip.exists():
+                clip.unlink()
+
+    if re_export:
+        result = export_editor_bundle(
+            plan=updated_plan,
+            output_dir=exports_dir,
+            stitcher=Insta360RsStitcher(),
+            stitch_final=True,
+            skip_existing=True,
+            workers=workers,
+        )
+        if result.stitched_path:
+            console.print(f"[bold green]Re-exported & re-stitched: {result.stitched_path}[/bold green]")
 
 
 if __name__ == "__main__":

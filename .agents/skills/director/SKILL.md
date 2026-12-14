@@ -37,10 +37,10 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
    - Use 2+ `keyframes` for smooth 360° pans/zooms (using `start_yaw`/`end_yaw` when subjects move), `track_object: "person"` for automatic 3-fps local YOLO tracking, `ken_burns` on flat photos, and optional `photos: [{source_file, media_type, yaw, pitch, fov, caption}]` on any scene to export companion still JPEGs for editor canvas layouts.
 4. **Validate, preview & visually QA**:
    ```bash
-   poetry run video-director validate-plan runs/<project>/edit_plan.json
+   poetry run video-director validate-plan runs/<project>/edit_plan.json --catalog runs/<project>/catalog.json
    poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<project>/previews/ --video
    ```
-   Review `contact_sheet*.jpg` (12 tiles/page; `[PAN]` shows Start → End) or `rough_cut.mp4`. For any off-subject 360° tile, render a labeled 4-view compass (`0° / +90° / 180° / -90°`) to read the exact yaw:
+   `validate-plan` checks schema, source files, and **speech-boundary cuts** against inline `[start-end]` transcript timings. Review `contact_sheet*.jpg` (12 tiles/page; `[PAN]` shows Start → End) or `rough_cut.mp4`. For any off-subject 360° tile, render a labeled 4-view compass (`0° / +90° / 180° / -90°`) to read the exact yaw:
    ```bash
    poetry run video-director peek-clip <media_dir>/<file.insv> --t <sec> -o runs/<project>/previews/peek.jpg
    ```
@@ -51,4 +51,7 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
    ```
    - Writes numbered `.mp4` clips, `manifest.json`, `storyboard.md`, `export_contact_sheet*.jpg` (for post-stabilization framing audit), and `<project>_stitched.mp4`.
    - Defaults to highest quality (`flow-state`, `optical-flow`, native full-res, `1080p`; override with `--resolution 720p|1080p|1440p|4k`).
-   - For faster exports, pass `--stitch-width 5760 --stitching-optimization dynamic`. Verify `<project>_stitched.mp4` with `ffprobe` and inspect `export_contact_sheet*.jpg` when done (any pitch/yaw tweaks re-export in ~2 minutes from `.stitch_cache`).
+   - For faster exports, pass `--stitch-width 5760 --stitching-optimization dynamic`. Verify `<project>_stitched.mp4` with `ffprobe` and run post-export visual QA on `export_contact_sheet*.jpg` to catch any `flow-state` horizon-leveling pitch shifts (re-exports only flagged clips in ~1–2 minutes from `.stitch_cache`):
+     ```bash
+     poetry run video-director audit-export runs/<project>/edit_plan.json --exports-dir runs/<project>/exports/
+     ```

@@ -66,8 +66,8 @@ def test_agy_cli_analyzer_describe_photo_360() -> None:
         return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(envelope), stderr="")
 
     with (
-        patch("video_analyzer.vlm.shutil.which", return_value="/usr/local/bin/agy"),
-        patch("video_analyzer.vlm.subprocess.run", side_effect=fake_run),
+        patch("video_analyzer.vlm_cli.shutil.which", return_value="/usr/local/bin/agy"),
+        patch("video_analyzer.vlm_cli.subprocess.run", side_effect=fake_run),
     ):
         analyzer = AgyCliAnalyzer(model="gemini-4-hydrogen", thinking_level="LOW")
         sheet = np.zeros((120, 240, 3), dtype=np.uint8)

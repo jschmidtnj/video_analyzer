@@ -34,7 +34,7 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
      ```
 3. **Draft `runs/<project>/edit_plan.json`** (`video_director.schemas.EditPlan`):
    - Apply [references/cinematography.md](references/cinematography.md) for arc, pacing, `clean_range` trims, and 360° camera craft.
-   - Use 2+ `keyframes` for smooth 360° pans/zooms (using `start_yaw`/`end_yaw` when subjects move), `track_object: "person"` for automatic 3-fps local YOLO tracking, and `ken_burns` on flat photos.
+   - Use 2+ `keyframes` for smooth 360° pans/zooms (using `start_yaw`/`end_yaw` when subjects move), `track_object: "person"` for automatic 3-fps local YOLO tracking, `ken_burns` on flat photos, and optional `photos: [{source_file, media_type, yaw, pitch, fov, caption}]` on any scene to export companion still JPEGs for editor canvas layouts.
 4. **Validate, preview & visually QA**:
    ```bash
    poetry run video-director validate-plan runs/<project>/edit_plan.json

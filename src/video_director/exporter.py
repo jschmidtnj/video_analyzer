@@ -545,7 +545,35 @@ def build_ffmpeg_concat_command(
     ]
 
 
-def render_editor_storyboard(plan: EditPlan, exported_files: list[str]) -> str:
+def _export_still_jpeg(
+    src: Path,
+    media_type: str,
+    output_path: Path,
+    resolution: tuple[int, int],
+    yaw: float = 0.0,
+    pitch: float = 0.0,
+    fov: float = 95.0,
+) -> Path:
+    """Export a high-resolution flat JPEG still for editor canvas placement (dewarping photo_360)."""
+    frame = load_photo_bgr(src)
+    if media_type == "photo_360":
+        frame = project_view(
+            frame,
+            layout=infer_layout_360(frame),
+            view=ViewSpec(name=output_path.stem, yaw_deg=yaw, pitch_deg=pitch, fov_deg=fov),
+            out_w=resolution[0],
+            out_h=resolution[1],
+        )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(output_path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    return output_path
+
+
+def render_editor_storyboard(
+    plan: EditPlan,
+    exported_files: list[str],
+    scene_assets: list[list[str]] | None = None,
+) -> str:
     """Generate a copy-paste Markdown storyboard for assembling the project in a video editor."""
     res_str = (
         f"{plan.aspect_ratio} ({plan.resolution[0]}x{plan.resolution[1]})" if plan.resolution else plan.aspect_ratio
@@ -566,17 +594,19 @@ def render_editor_storyboard(plan: EditPlan, exported_files: list[str]) -> str:
             "",
             "## Import Checklist",
             "1. Import this export folder into your video editor.",
-            "2. Drag the numbered `.mp4` clips onto the timeline in order (`01_...` through the last clip).",
+            "2. Drag the numbered `.mp4` clips and `.jpg` still photos onto your scenes/timeline in order (`01_...` through the last scene).",
             "3. Paste any scene titles, captions, or voiceover scripts from the table below.",
             "",
             "## Scenes",
             "",
-            "| # | File | Duration | Transition | Title | Caption / Voiceover |",
+            "| # | Assets | Duration | Transition | Title | Caption / Voiceover |",
             "|---:|---|---:|---|---|---|",
         ]
     )
 
     for idx, (scene, filename) in enumerate(zip(plan.scenes, exported_files), start=1):
+        extra = scene_assets[idx - 1] if scene_assets and idx - 1 < len(scene_assets) else []
+        asset_list = [f"`{filename}`", *(f"`{a}`" for a in extra)]
         parts = []
         if scene.caption:
             parts.append(f"**Caption:** {scene.caption}")
@@ -584,7 +614,7 @@ def render_editor_storyboard(plan: EditPlan, exported_files: list[str]) -> str:
             parts.append(f"**VO:** {scene.narration}")
         voice_col = " / ".join(parts) if parts else (scene.notes or "—")
         lines.append(
-            f"| {idx} | `{filename}` | {scene.duration:.1f}s | {scene.transition} | "
+            f"| {idx} | {', '.join(asset_list)} | {scene.duration:.1f}s | {scene.transition} | "
             f"{scene.title or '—'} | {voice_col} |"
         )
     lines.append("")
@@ -612,6 +642,7 @@ def export_editor_bundle(
     skip_existing: bool = True,
     workers: int = 2,
     resolution_override: tuple[int, int] | None = None,
+    include_photos_in_stitch: bool = False,
     remote_fetcher: DriveMediaFetcher | None = None,
     cleanup_remote: bool = True,
     dry_run: bool = False,
@@ -671,8 +702,68 @@ def export_editor_bundle(
         f"(workers={workers}, stab={stitcher.stabilization}, seam={stitcher.stitching_optimization}, width={width_label})"
     )
 
-    def _scene_meta(idx: int, scene: PlannedScene, out_name: str, skipped: bool = False) -> dict:
-        meta = {
+    def _export_scene_stills(
+        idx: int,
+        scene: PlannedScene,
+        primary_src: Path,
+    ) -> tuple[str | None, list[dict]]:
+        """Export ready-to-place flat JPEG stills for photo scenes and any attached companion photos."""
+        slug = _safe_slug(scene.id)
+        still_name: str | None = None
+        if scene.media_type in ("photo_360", "photo_flat"):
+            still_name = f"{idx:02d}_{slug}.jpg"
+            still_path = output_dir / still_name
+            if not dry_run and (not skip_existing or not still_path.exists() or still_path.stat().st_size == 0):
+                kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
+                _export_still_jpeg(
+                    src=primary_src,
+                    media_type=scene.media_type,
+                    output_path=still_path,
+                    resolution=res,
+                    yaw=kf.yaw,
+                    pitch=kf.pitch,
+                    fov=kf.fov,
+                )
+
+        exported_photos: list[dict] = []
+        for p_idx, photo in enumerate(scene.photos, start=1):
+            p_src = photo.resolve_source_path(source_root)
+            if not dry_run and not p_src.exists():
+                if remote_fetcher is not None and remote_fetcher.has_remote(p_src.name):
+                    p_src = remote_fetcher.fetch_to(p_src.name, remote_cache, log_fn=_log)
+                else:
+                    raise FileNotFoundError(f"Scene '{scene.id}' photo #{p_idx}: source file not found: {p_src}")
+            p_out_name = f"{idx:02d}_{slug}_photo{p_idx:02d}.jpg"
+            p_out_path = output_dir / p_out_name
+            if not dry_run and (not skip_existing or not p_out_path.exists() or p_out_path.stat().st_size == 0):
+                _export_still_jpeg(
+                    src=p_src,
+                    media_type=photo.media_type,
+                    output_path=p_out_path,
+                    resolution=res,
+                    yaw=photo.yaw,
+                    pitch=photo.pitch,
+                    fov=photo.fov,
+                )
+            p_meta: dict = {
+                "file": p_out_name,
+                "source_file": photo.source_file,
+                "media_type": photo.media_type,
+            }
+            if photo.caption:
+                p_meta["caption"] = photo.caption
+            exported_photos.append(p_meta)
+        return still_name, exported_photos
+
+    def _scene_meta(
+        idx: int,
+        scene: PlannedScene,
+        out_name: str,
+        skipped: bool = False,
+        still_name: str | None = None,
+        photos_meta: list[dict] | None = None,
+    ) -> dict:
+        meta: dict = {
             "index": idx,
             "id": scene.id,
             "output_file": out_name,
@@ -686,6 +777,10 @@ def export_editor_bundle(
             "narration": scene.narration,
             "transition": scene.transition,
         }
+        if still_name:
+            meta["still_image"] = still_name
+        if photos_meta:
+            meta["photos"] = photos_meta
         if skipped:
             meta["skipped_existing"] = True
         return meta
@@ -702,10 +797,16 @@ def export_editor_bundle(
         out_name = f"{idx:02d}_{_safe_slug(scene.id)}.mp4"
         out_path = output_dir / out_name
         scene_cmds: list[list[str]] = []
+        still_name, photos_meta = _export_scene_stills(idx, scene, src)
 
         if skip_existing and not dry_run and out_path.exists() and out_path.stat().st_size > 0:
             _log_done(idx, out_name, 0.0, skipped=True)
-            return out_path, out_name, _scene_meta(idx, scene, out_name, skipped=True), scene_cmds
+            return (
+                out_path,
+                out_name,
+                _scene_meta(idx, scene, out_name, skipped=True, still_name=still_name, photos_meta=photos_meta),
+                scene_cmds,
+            )
 
         t0 = time.monotonic()
         _log(
@@ -733,7 +834,12 @@ def export_editor_bundle(
                 )
             )
             _log_done(idx, out_name, time.monotonic() - t0)
-            return out_path, out_name, _scene_meta(idx, scene, out_name), scene_cmds
+            return (
+                out_path,
+                out_name,
+                _scene_meta(idx, scene, out_name, still_name=still_name, photos_meta=photos_meta),
+                scene_cmds,
+            )
 
         if scene.media_type == "photo_flat" and scene.ken_burns and not dry_run:
             scene_cmds.append(
@@ -748,7 +854,12 @@ def export_editor_bundle(
                 )
             )
             _log_done(idx, out_name, time.monotonic() - t0)
-            return out_path, out_name, _scene_meta(idx, scene, out_name), scene_cmds
+            return (
+                out_path,
+                out_name,
+                _scene_meta(idx, scene, out_name, still_name=still_name, photos_meta=photos_meta),
+                scene_cmds,
+            )
 
         if scene.media_type == "video_360" and src.suffix.lower() == ".insv":
             scene_stitcher = (
@@ -828,7 +939,12 @@ def export_editor_bundle(
                 scene_cmds.append(_run_ffmpeg_with_fallback(_build_clip, video_codec))
 
         _log_done(idx, out_name, time.monotonic() - t0)
-        return out_path, out_name, _scene_meta(idx, scene, out_name), scene_cmds
+        return (
+            out_path,
+            out_name,
+            _scene_meta(idx, scene, out_name, still_name=still_name, photos_meta=photos_meta),
+            scene_cmds,
+        )
 
     indexed = list(enumerate(plan.scenes, start=1))
     try:
@@ -854,37 +970,52 @@ def export_editor_bundle(
 
     stitched_path: Path | None = None
     if stitch_final and clip_paths:
-        stitched_path = output_dir / f"{_safe_slug(plan.project_name)}_stitched.mp4"
-        uses_xfade = len(clip_paths) > 1 and any(sc.transition in ("crossfade", "fade_black") for sc in plan.scenes[1:])
-        t_stitch = time.monotonic()
-        _log(
-            f"[stitch] Stitching {len(clip_paths)} clips ({'xfade' if uses_xfade else 'concat'}) -> {stitched_path.name}"
-        )
-        if uses_xfade:
+        stitch_pairs = [
+            (p, sc)
+            for p, sc in zip(clip_paths, plan.scenes)
+            if include_photos_in_stitch or sc.media_type not in ("photo_360", "photo_flat")
+        ]
+        excluded_photos = len(clip_paths) - len(stitch_pairs)
+        if stitch_pairs:
+            stitch_clips = [p for p, _ in stitch_pairs]
+            stitch_scenes = [sc for _, sc in stitch_pairs]
+            stitched_path = output_dir / f"{_safe_slug(plan.project_name)}_stitched.mp4"
+            uses_xfade = len(stitch_clips) > 1 and any(
+                sc.transition in ("crossfade", "fade_black") for sc in stitch_scenes[1:]
+            )
+            t_stitch = time.monotonic()
+            excl_note = f", excluding {excluded_photos} photo(s)" if excluded_photos else ""
+            _log(
+                f"[stitch] Stitching {len(stitch_clips)} video clips "
+                f"({'xfade' if uses_xfade else 'concat'}{excl_note}) -> {stitched_path.name}"
+            )
+            if uses_xfade:
 
-            def _build_xfade(codec: str) -> list[str]:
-                return build_ffmpeg_xfade_command(
-                    clip_paths=clip_paths,
-                    scenes=plan.scenes,
-                    output_path=stitched_path,
-                    ffmpeg_bin=ffmpeg_exe,
-                    video_codec=codec,
-                    fps=plan.fps,
-                    resolution=res,
-                )
+                def _build_xfade(codec: str) -> list[str]:
+                    return build_ffmpeg_xfade_command(
+                        clip_paths=stitch_clips,
+                        scenes=stitch_scenes,
+                        output_path=stitched_path,
+                        ffmpeg_bin=ffmpeg_exe,
+                        video_codec=codec,
+                        fps=plan.fps,
+                        resolution=res,
+                    )
 
-            if dry_run:
-                commands.append(_build_xfade(video_codec))
+                if dry_run:
+                    commands.append(_build_xfade(video_codec))
+                else:
+                    commands.append(_run_ffmpeg_with_fallback(_build_xfade, video_codec))
             else:
-                commands.append(_run_ffmpeg_with_fallback(_build_xfade, video_codec))
+                concat_list = output_dir / "concat.txt"
+                concat_list.write_text("\n".join(f"file '{p.name}'" for p in stitch_clips) + "\n", encoding="utf-8")
+                concat_cmd = build_ffmpeg_concat_command(concat_list, stitched_path, ffmpeg_bin=ffmpeg_exe)
+                commands.append(concat_cmd)
+                if not dry_run:
+                    subprocess.run(concat_cmd, check=True)
+            _log(f"[stitch] Done {stitched_path.name} ({time.monotonic() - t_stitch:.1f}s)")
         else:
-            concat_list = output_dir / "concat.txt"
-            concat_list.write_text("\n".join(f"file '{p.name}'" for p in clip_paths) + "\n", encoding="utf-8")
-            concat_cmd = build_ffmpeg_concat_command(concat_list, stitched_path, ffmpeg_bin=ffmpeg_exe)
-            commands.append(concat_cmd)
-            if not dry_run:
-                subprocess.run(concat_cmd, check=True)
-        _log(f"[stitch] Done {stitched_path.name} ({time.monotonic() - t_stitch:.1f}s)")
+            _log("[stitch] Skipping stitched video (no video scenes to stitch)")
 
     manifest_path = output_dir / "manifest.json"
     manifest_payload = {
@@ -899,8 +1030,19 @@ def export_editor_bundle(
     }
     manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
 
+    scene_extra_assets: list[list[str]] = []
+    for meta in manifest_scenes:
+        extras: list[str] = []
+        if meta.get("still_image"):
+            extras.append(meta["still_image"])
+        for p_item in meta.get("photos") or []:
+            extras.append(p_item["file"])
+        scene_extra_assets.append(extras)
+
     storyboard_path = output_dir / "storyboard.md"
-    storyboard_path.write_text(render_editor_storyboard(plan, exported_names), encoding="utf-8")
+    storyboard_path.write_text(
+        render_editor_storyboard(plan, exported_names, scene_assets=scene_extra_assets), encoding="utf-8"
+    )
 
     return ExportResult(
         output_dir=output_dir,

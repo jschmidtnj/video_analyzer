@@ -216,8 +216,13 @@ def render_proxy_rough_cut(
     fps: float = 24.0,
     ffmpeg_bin: str = "ffmpeg",
     video_codec: str = "h264_videotoolbox",
+    include_photos: bool = False,
 ) -> Path:
-    """Render a fast low-res stitched rough-cut MP4 directly from .lrv proxies (no insta360-rs)."""
+    """Render a fast low-res stitched rough-cut MP4 directly from .lrv proxies (no insta360-rs).
+
+    Skips static photo scenes (`photo_360` / `photo_flat`) by default so video playback flows
+    smoothly; photo scenes still appear in contact sheets and individual exported clips.
+    """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     source_root = Path(plan.source_dir)
     res = plan.resolution or (1920, 1080)
@@ -256,7 +261,10 @@ def render_proxy_rough_cut(
         cmd = _pipe_cmd(codec)
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         assert proc.stdin is not None
-        total = len(plan.scenes)
+        scenes_to_render = [
+            sc for sc in plan.scenes if include_photos or sc.media_type not in ("photo_360", "photo_flat")
+        ] or list(plan.scenes)
+        total = len(scenes_to_render)
         t_start = time.monotonic()
 
         def _log_scene(idx: int, scene_id: str) -> None:
@@ -266,7 +274,7 @@ def render_proxy_rough_cut(
             print(f"[rough-cut {idx:02d}/{total} | elapsed {format_duration(elapsed)} | {eta}] {scene_id}", flush=True)
 
         try:
-            for idx, raw_scene in enumerate(plan.scenes, start=1):
+            for idx, raw_scene in enumerate(scenes_to_render, start=1):
                 scene = resolve_scene_keyframes(raw_scene, source_root)
                 media_path = _resolve_preview_media(scene, source_root)
                 if not media_path.exists():

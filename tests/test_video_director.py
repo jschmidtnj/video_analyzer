@@ -889,3 +889,58 @@ def test_smooth_tracking_eliminates_oscillation_and_catmull_rom() -> None:
     mid = interpolate_camera_pose(kfs, 3.0)
     assert abs(mid.yaw - (-175.0)) < 0.01
     assert abs(mid.pitch - 5.0) < 0.01
+
+
+def test_stitch_excludes_static_photos_while_keeping_export_bundle(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+
+    from video_director.schemas import ScenePhoto
+
+    # Create real synthetic photos so non-dry-run JPEG still export is also exercised
+    p_flat = tmp_path / "flat.jpg"
+    p_360 = tmp_path / "pano.jpg"
+    cv2.imwrite(str(p_flat), np.full((120, 160, 3), (40, 120, 200), dtype=np.uint8))
+    cv2.imwrite(str(p_360), np.full((128, 256, 3), (80, 160, 220), dtype=np.uint8))
+
+    plan = EditPlan(
+        project_name="no_photo_stitch",
+        source_dir=str(tmp_path),
+        scenes=[
+            PlannedScene(
+                id="clip_a",
+                source_file="a.mp4",
+                media_type="video_flat",
+                start=0.0,
+                end=4.0,
+                photos=[
+                    ScenePhoto(source_file="flat.jpg", media_type="photo_flat", caption="Overlay 1"),
+                    ScenePhoto(source_file="pano.jpg", media_type="photo_360", yaw=30.0, pitch=0.0, fov=95.0),
+                ],
+            ),
+            PlannedScene(id="still_b", source_file="flat.jpg", media_type="photo_flat", start=0.0, end=5.0),
+            PlannedScene(id="clip_c", source_file="c.mp4", media_type="video_flat", start=0.0, end=4.0),
+        ],
+    )
+    out_dir = tmp_path / "exports"
+    res = export_editor_bundle(plan, out_dir, stitch_final=True, dry_run=True)
+
+    # All 3 scenes + companion photos appear in manifest & storyboard
+    assert len(res.clip_paths) == 3
+    manifest = json.loads(res.manifest_path.read_text(encoding="utf-8"))
+    assert [s["id"] for s in manifest["scenes"]] == ["clip_a", "still_b", "clip_c"]
+    assert [p["file"] for p in manifest["scenes"][0]["photos"]] == [
+        "01_clip_a_photo01.jpg",
+        "01_clip_a_photo02.jpg",
+    ]
+    assert manifest["scenes"][1]["still_image"] == "02_still_b.jpg"
+
+    sb = res.storyboard_path.read_text(encoding="utf-8")
+    assert "01_clip_a_photo01.jpg" in sb
+    assert "02_still_b.jpg" in sb
+
+    # Stitched video concat.txt excludes the photo scene by default
+    concat_text = (out_dir / "concat.txt").read_text(encoding="utf-8")
+    assert "01_clip_a.mp4" in concat_text
+    assert "03_clip_c.mp4" in concat_text
+    assert "02_still_b.mp4" not in concat_text

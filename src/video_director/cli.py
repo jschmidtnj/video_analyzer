@@ -481,13 +481,16 @@ def cmd_validate_plan(
         missing: list[str] = []
         archived: list[str] = []
         for scene in plan.scenes:
-            src = scene.resolve_source_path(root)
-            if src.exists():
-                continue
-            if fetcher is not None and fetcher.has_remote(src.name):
-                archived.append(f"{scene.id}: {src.name}")
-            else:
-                missing.append(f"{scene.id}: missing {src}")
+            for label, src in [
+                (scene.id, scene.resolve_source_path(root)),
+                *((f"{scene.id} (photo)", p.resolve_source_path(root)) for p in scene.photos),
+            ]:
+                if src.exists():
+                    continue
+                if fetcher is not None and fetcher.has_remote(src.name):
+                    archived.append(f"{label}: {src.name}")
+                else:
+                    missing.append(f"{label}: missing {src}")
 
         if archived:
             console.print(f"[cyan]{len(archived)} clip(s) archived on Google Drive (will auto-fetch on export):[/cyan]")

@@ -39,10 +39,25 @@ class CameraKeyframe(BaseModel):
     fov: float = Field(90.0, ge=30.0, le=130.0, description="Horizontal field of view in degrees.")
 
 
+class ScenePhoto(BaseModel):
+    """A still photo asset attached to a scene for canvas placement/overlays in a video editor."""
+
+    source_file: str = Field(..., description="Filename (relative to source_dir) or absolute path to photo.")
+    media_type: Literal["photo_flat", "photo_360"] = "photo_flat"
+    yaw: float = Field(0.0, ge=-180.0, le=180.0, description="Reframing yaw in degrees (for photo_360).")
+    pitch: float = Field(0.0, ge=-90.0, le=90.0, description="Reframing pitch in degrees (for photo_360).")
+    fov: float = Field(95.0, ge=30.0, le=130.0, description="Horizontal FOV in degrees (for photo_360).")
+    caption: str | None = Field(None, description="Optional caption or placement note for the editor.")
+
+    def resolve_source_path(self, source_dir: Path) -> Path:
+        p = Path(self.source_file)
+        return p if p.is_absolute() else source_dir / p
+
+
 class PlannedScene(BaseModel):
     """A single ordered clip/scene in the final edit."""
 
-    id: str = Field(..., min_length=1, description="Short slug identifier (e.g., 'waikiki_sunset').")
+    id: str = Field(..., min_length=1, description="Short slug identifier (e.g., 'sunset_overlook').")
     source_file: str = Field(..., description="Filename (relative to source_dir) or absolute path to source media.")
     proxy_file: str | None = Field(None, description="Optional .lrv proxy filename for fast preview rendering.")
     media_type: MediaType = "video_360"
@@ -64,6 +79,10 @@ class PlannedScene(BaseModel):
     caption: str | None = Field(None, description="Optional subtitle/caption text.")
     narration: str | None = Field(None, description="Optional voiceover script for this scene.")
     transition: Literal["cut", "crossfade", "fade_black"] = "cut"
+    photos: list[ScenePhoto] = Field(
+        default_factory=list,
+        description="Optional companion still photos to export as JPEGs alongside this scene for editor canvas layouts.",
+    )
     notes: str | None = Field(None, description="Director rationale for why this shot was chosen.")
 
     @model_validator(mode="after")
@@ -124,4 +143,8 @@ class EditPlan(BaseModel):
             src = scene.resolve_source_path(root)
             if not src.exists():
                 missing.append(f"{scene.id}: missing {src}")
+            for photo in scene.photos:
+                p_src = photo.resolve_source_path(root)
+                if not p_src.exists():
+                    missing.append(f"{scene.id} (photo): missing {p_src}")
         return missing

@@ -21,6 +21,7 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
 - **Trim inside `clean_range`:** Prefer trimming inside `clean_range` when available to skip blurry or shaky camera handoffs at clip edges.
 - **Trim past dead lead-ins:** If the first 1–2s show obstructions, feet, floor, or an empty wall before the action starts, advance `start` past the lead-in.
 - **Respect speech boundaries:** `transcript` embeds inline `[start-end]` utterance timings (e.g. `[11.2-14.6] All right, see you on the other side!`). Never place `start` or `end` inside an active `[start-end]` phrase — trim at natural pauses with ~0.15–0.25s of breathing room before the first word and after the last word, or pick a non-speech span if the scene is purely visual.
+- **Give moments room to breathe:** Don't cut a shot short just to dodge a speech boundary or transition; if a trim leaves a scene feeling rushed before the viewer can take it in, pick a cleaner window with natural breathing room.
 - **Transitions:** Use `cut` within the same sequence and `crossfade` (or `fade_black` for major section/time shifts) between distinct sections.
 
 ## 4. 360° Camera Craft & Seam Hygiene
@@ -29,6 +30,7 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
   - Reserve gentle 2-keyframe yaw pans (`4–10°/s`) for establishing vistas, moving action, and reveals; avoid jarring whip-pans (`>12°/s`).
 - **Stay clear of the dual-lens seam (`yaw = ±90°`, `75°–105°`):** Avoid parking close objects, faces, or uniform backgrounds in `75°–105°` where dual lenses meet; prefer angles near `0°` or `±180°`.
 - **Keep FOV natural (`84°–102°`):** Avoid `fov > 104°`, which stretches faces and vertical lines near the frame edges.
+- **Avoid cramped extreme close-ups:** Give faces comfortable breathing room. When the camera is held very close (e.g. tight interiors or close handheld), frame wider rather than zooming in, pick a farther-back moment, or skip the shot.
 - **Underwater color recovery:** Set `"color_grade": "underwater"` on cyan/blue underwater clips to gently restore warm reef tones and contrast during export.
 - **Protect headroom & account for `flow-state` horizon leveling:**
   - Raw `.lrv` previews and `*_analysis.json` coordinates are **not** gyro-leveled, whereas final `flow-state` export levels `pitch=0°` to true gravity.
@@ -40,7 +42,7 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
 ## 5. Preview & Post-Export QA Checklist
 - Raw `.lrv` contact sheets and 480p `rough_cut.mp4` previews do **not** have gyro horizon leveling, so handheld tilt looks slanted in previews and vertical pitch can shift once `flow-state` levels the horizon to gravity during final export.
 - Audit every contact-sheet tile for:
-  1. **Subject alignment & headroom** (not cropped; not aimed at empty sky, ceiling, floor, chests, or walls).
+  1. **Subject alignment, visibility & headroom** (not cropped; not aimed at empty sky, ceiling, floor, chests, or walls; if a scene is about seeing or reacting to something specific, confirm that subject is actually visible in frame rather than only people looking/pointing off-screen or at something too small to see).
   2. **Foreground occlusions** (hands, mounts, straps, walls, unintended bystanders).
   3. **Seam artifacts** (visible vertical line near `±90°`) and **visual variety** (no consecutive duplicate angles or monotonous stretches).
 - Whenever a 360° tile points off-subject or hits an obstruction, run `video-director peek-clip` to read the exact yaw from the labeled 4-view compass (`0° / +90° / 180° / -90°`) instead of guessing.

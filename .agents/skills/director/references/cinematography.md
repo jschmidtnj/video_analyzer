@@ -19,7 +19,7 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
   - `8.0–11.0s`: hero moments, dramatic reveals, key dialogue, and closing shots that deserve time to breathe.
 - **Trim inside `clean_range`:** Prefer trimming inside `clean_range` when available to skip blurry or shaky camera handoffs at clip edges.
 - **Trim past dead lead-ins:** If the first 1–2s show obstructions, feet, floor, or an empty wall before the action starts, advance `start` past the lead-in.
-- **Respect speech boundaries:** When `has_speech` / `transcript` is present, avoid cutting mid-sentence if a natural pause or non-speech segment is nearby.
+- **Respect speech boundaries:** `transcript` embeds inline `[start-end]` utterance timings (e.g. `[11.2-14.6] All right, see you on the other side!`). Never place `start` or `end` inside an active `[start-end]` phrase — trim at natural pauses with ~0.15–0.25s of breathing room before the first word and after the last word, or pick a non-speech span if the scene is purely visual.
 - **Transitions:** Use `cut` within the same sequence and `crossfade` (or `fade_black` for major section/time shifts) between distinct sections.
 
 ## 4. 360° Camera Craft & Seam Hygiene

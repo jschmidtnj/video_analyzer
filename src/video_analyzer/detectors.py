@@ -131,6 +131,49 @@ class YoloDetector:
         return kept
 
 
+def split_whisper_words_to_chunks(
+    words: list[tuple[float, float, str]],
+    pause_sec: float = 0.35,
+) -> list[TranscriptChunk]:
+    """Group timestamped Whisper words into utterance/clause chunks split on pauses or sentence punctuation."""
+    chunks: list[TranscriptChunk] = []
+    buf_words: list[str] = []
+    chunk_start: float | None = None
+    prev_end: float | None = None
+
+    def _flush() -> None:
+        nonlocal buf_words, chunk_start, prev_end
+        if buf_words and chunk_start is not None and prev_end is not None:
+            text = " ".join(w.strip() for w in buf_words if w.strip()).strip()
+            if text:
+                chunks.append(
+                    TranscriptChunk(
+                        start_sec=round(chunk_start, 2),
+                        end_sec=round(prev_end, 2),
+                        text=text,
+                    )
+                )
+        buf_words = []
+        chunk_start = None
+        prev_end = None
+
+    for w_start, w_end, raw_word in words:
+        word = raw_word.strip()
+        if not word:
+            continue
+        if prev_end is not None and (w_start - prev_end) >= pause_sec:
+            _flush()
+        if chunk_start is None:
+            chunk_start = float(w_start)
+        buf_words.append(word)
+        prev_end = max(float(w_end), float(w_start))
+        if word[-1] in ".!?":
+            _flush()
+
+    _flush()
+    return chunks
+
+
 class WhisperTranscriber:
     """Lazy-loaded faster-whisper transcriber operating directly on 16kHz float32 audio."""
 
@@ -151,7 +194,7 @@ class WhisperTranscriber:
         return self._model
 
     def transcribe(self, audio_16k: np.ndarray) -> list[TranscriptChunk]:
-        """Transcribe a 16kHz mono float32 waveform into timestamped chunks."""
+        """Transcribe a 16kHz mono float32 waveform into clause-level timestamped chunks."""
         if audio_16k.size < 1600:
             return []
         overall_rms = float(np.sqrt(np.mean(audio_16k * audio_16k)))
@@ -159,9 +202,18 @@ class WhisperTranscriber:
             return []
         with self._lock:
             model = self._load()
-            segments, _info = model.transcribe(audio_16k, vad_filter=True, beam_size=3)
+            segments, _info = model.transcribe(audio_16k, vad_filter=True, beam_size=3, word_timestamps=True)
             chunks: list[TranscriptChunk] = []
             for seg in segments:
+                seg_words = getattr(seg, "words", None) or []
+                if seg_words:
+                    word_tuples = [
+                        (float(w.start), float(w.end), str(w.word)) for w in seg_words if getattr(w, "word", None)
+                    ]
+                    sub_chunks = split_whisper_words_to_chunks(word_tuples)
+                    if sub_chunks:
+                        chunks.extend(sub_chunks)
+                        continue
                 text = seg.text.strip()
                 if text:
                     chunks.append(

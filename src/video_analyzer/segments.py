@@ -172,9 +172,13 @@ def track_segment_objects(
 
 
 def transcript_for_window(chunks: list[TranscriptChunk], start_sec: float, end_sec: float) -> str:
-    """Return concatenated Whisper transcript text overlapping [start_sec, end_sec]."""
-    texts = [c.text for c in chunks if c.end_sec > start_sec and c.start_sec < end_sec]
-    return " ".join(texts).strip()
+    """Return Whisper transcript chunks overlapping [start_sec, end_sec] with inline [start-end] timings."""
+    parts = [
+        f"[{c.start_sec:.1f}-{c.end_sec:.1f}] {c.text.strip()}"
+        for c in chunks
+        if c.end_sec > start_sec and c.start_sec < end_sec and c.text.strip()
+    ]
+    return " ".join(parts).strip()
 
 
 def compute_visual_similarity(img_a: np.ndarray | None, img_b: np.ndarray | None) -> float:

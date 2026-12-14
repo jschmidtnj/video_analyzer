@@ -130,9 +130,27 @@ def test_transcript_for_window():
         TranscriptChunk(start_sec=2.5, end_sec=5.0, text="world"),
         TranscriptChunk(start_sec=6.0, end_sec=8.0, text="later"),
     ]
-    assert _transcript_for_window(chunks, 0.0, 4.0) == "Hello world"
-    assert _transcript_for_window(chunks, 5.5, 9.0) == "later"
+    assert _transcript_for_window(chunks, 0.0, 4.0) == "[0.5-2.0] Hello [2.5-5.0] world"
+    assert _transcript_for_window(chunks, 5.5, 9.0) == "[6.0-8.0] later"
     assert _transcript_for_window(chunks, 9.0, 12.0) == ""
+
+
+def test_split_whisper_words_to_chunks():
+    from video_analyzer.detectors import split_whisper_words_to_chunks
+
+    words = [
+        (1.0, 1.3, " All"),
+        (1.32, 1.6, " right."),
+        (1.7, 2.0, " See"),
+        (2.05, 2.3, " you"),
+        (2.8, 3.2, " later!"),
+    ]
+    chunks = split_whisper_words_to_chunks(words, pause_sec=0.35)
+    assert [(c.start_sec, c.end_sec, c.text) for c in chunks] == [
+        (1.0, 1.6, "All right."),
+        (1.7, 2.3, "See you"),
+        (2.8, 3.2, "later!"),
+    ]
 
 
 def test_simplified_json_excludes_none_and_confidence():

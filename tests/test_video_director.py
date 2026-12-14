@@ -944,3 +944,24 @@ def test_stitch_excludes_static_photos_while_keeping_export_bundle(tmp_path: Pat
     assert "01_clip_a.mp4" in concat_text
     assert "03_clip_c.mp4" in concat_text
     assert "02_still_b.mp4" not in concat_text
+
+
+def test_smooth_yaw_jitter_series_cancels_oscillation_and_preserves_turn() -> None:
+    import math
+
+    from video_director.framing import smooth_yaw_jitter_series
+
+    # 90 frames @ 30fps: steady +0.5 deg/frame slow turn + +/-3 deg high-freq walking wobble
+    n = 90
+    cum_true = [0.5 * i + 3.0 * math.sin(2.0 * math.pi * i / 6.0) for i in range(n)]
+    dxs = [0.0] + [cum_true[i] - cum_true[i - 1] for i in range(1, n)]
+    jitter = smooth_yaw_jitter_series(dxs, fps=30.0, sigma_sec=0.45, max_offset_deg=25.0)
+    assert len(jitter) == n
+
+    # Subtracting jitter from the raw cumulative trajectory should recover the smooth linear turn
+    # (away from boundaries) with drastically reduced oscillation.
+    interior_err = [abs((cum_true[i] - jitter[i]) - 0.5 * i) for i in range(15, n - 15)]
+    assert max(interior_err) < 0.5
+
+    # Very short sequences return zeros safely
+    assert smooth_yaw_jitter_series([0.0, 1.0, -1.0]) == [0.0, 0.0, 0.0]

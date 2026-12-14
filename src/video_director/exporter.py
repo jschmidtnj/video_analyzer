@@ -20,6 +20,7 @@ import numpy as np
 
 from video_analyzer.projection import ViewSpec, project_view
 from video_director.framing import (
+    estimate_equirect_yaw_jitter,
     format_duration,
     has_animated_keyframes,
     infer_layout_360,
@@ -29,7 +30,7 @@ from video_director.framing import (
     resolve_scene_keyframes,
     seek_video_stream,
 )
-from video_director.preview import load_photo_bgr
+from video_director.preview import _build_contact_sheets, aspect_height, extract_video_frame, load_photo_bgr
 from video_director.preview import safe_slug as _safe_slug
 from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
 from video_director.stitcher import Insta360RsStitcher, resolve_binary
@@ -336,6 +337,20 @@ def _export_animated_photo_clip(
     return cmd
 
 
+def _probe_video_fps(video_path: Path, fallback: float) -> float:
+    """Return actual video stream FPS via PyAV, or *fallback* if unreadable."""
+    try:
+        with av.open(str(video_path)) as container:
+            vstream = container.streams.video[0]
+            if vstream.average_rate:
+                return float(vstream.average_rate)
+            if vstream.guessed_rate:
+                return float(vstream.guessed_rate)
+    except Exception:
+        pass
+    return fallback
+
+
 def _export_animated_360_clip(
     scene: PlannedScene,
     equirect_path: Path,
@@ -348,9 +363,22 @@ def _export_animated_360_clip(
     rotate_180: bool = False,
     roll_deg: float = 0.0,
     deshake: bool = False,
+    stabilize_yaw: bool = True,
 ) -> list[str]:
     """Render smooth animated yaw/pitch/fov keyframe pans from an equirectangular MP4."""
     width, height = resolution
+    src_fps = _probe_video_fps(equirect_path, fallback=fps)
+    yaw_jitter: list[float] = []
+    if stabilize_yaw and not deshake:
+        try:
+            yaw_jitter = estimate_equirect_yaw_jitter(
+                equirect_path,
+                start=scene.start,
+                end=scene.end,
+                pre_trimmed=pre_trimmed,
+            )
+        except Exception:
+            yaw_jitter = []
 
     def _pipe_cmd(codec: str) -> list[str]:
         cmd = [
@@ -365,7 +393,7 @@ def _export_animated_360_clip(
             "-s",
             f"{width}x{height}",
             "-r",
-            f"{fps:.3f}",
+            f"{src_fps:.6f}",
             "-i",
             "pipe:0",
         ]
@@ -385,6 +413,8 @@ def _export_animated_360_clip(
             cmd.extend(["-vf", "deshake=rx=16:ry=16:edge=mirror"])
         cmd.extend(
             [
+                "-r",
+                f"{fps:.3f}",
                 *_encode_args(codec, resolution),
                 "-c:a",
                 "aac",
@@ -405,9 +435,11 @@ def _export_animated_360_clip(
         try:
             with av.open(str(equirect_path)) as container:
                 stream = container.streams.video[0]
+                stream.thread_type = "AUTO"
                 if not pre_trimmed:
                     seek_video_stream(container, stream, scene.start)
                 base_t: float | None = None
+                frame_idx = 0
                 for frame in container.decode(stream):
                     ft = float(frame.time) if frame.time is not None else 0.0
                     if not pre_trimmed:
@@ -421,10 +453,14 @@ def _export_animated_360_clip(
                             base_t = ft
                         rel_t = ft - base_t
                     pose = interpolate_camera_pose(scene.keyframes, rel_t)
+                    yaw = pose.yaw
+                    if frame_idx < len(yaw_jitter):
+                        yaw = ((yaw + yaw_jitter[frame_idx] + 180.0) % 360.0) - 180.0
+                    frame_idx += 1
                     src_bgr = frame.to_ndarray(format="bgr24")
                     if rotate_180:
                         src_bgr = cv2.rotate(src_bgr, cv2.ROTATE_180)
-                    out_bgr = project_equirect_fast(src_bgr, pose.yaw, pose.pitch, pose.fov, width, height)
+                    out_bgr = project_equirect_fast(src_bgr, yaw, pose.pitch, pose.fov, width, height)
                     if abs(roll_deg) > 1e-3:
                         M = cv2.getRotationMatrix2D((width * 0.5, height * 0.5), -roll_deg, 1.0)
                         out_bgr = cv2.warpAffine(out_bgr, M, (width, height), borderMode=cv2.BORDER_REFLECT)
@@ -543,6 +579,48 @@ def build_ffmpeg_concat_command(
         "+faststart",
         str(output_path),
     ]
+
+
+def render_export_contact_sheets(
+    plan: EditPlan,
+    clip_paths: list[Path],
+    output_dir: Path,
+    width: int = 640,
+) -> list[Path]:
+    """Render paginated contact sheets from actual horizon-leveled exported MP4 clips.
+
+    Each tile shows a Start -> End split frame so post-stabilization pitch, headroom,
+    and framing can be audited directly against the final export while `.stitch_cache` is warm.
+    """
+    res = plan.resolution or (1920, 1080)
+    out_h = aspect_height(width, res)
+    half_w = max(2, (width // 2) - ((width // 2) % 2))
+    sheet_items: list[tuple[int, PlannedScene, np.ndarray]] = []
+
+    for idx, (clip_path, scene) in enumerate(zip(clip_paths, plan.scenes), start=1):
+        if not clip_path.exists() or clip_path.stat().st_size == 0:
+            continue
+        dur = _probe_video_duration(clip_path, scene.duration)
+        try:
+            f_start = extract_video_frame(clip_path, min(0.25, dur * 0.1))
+            f_end = extract_video_frame(clip_path, max(0.0, dur - min(0.25, dur * 0.1)))
+        except Exception:
+            continue
+        left = cv2.resize(f_start, (half_w, out_h), interpolation=cv2.INTER_AREA)
+        right = cv2.resize(f_end, (width - half_w, out_h), interpolation=cv2.INTER_AREA)
+        tile = np.concatenate([left, right], axis=1)
+        cv2.line(tile, (half_w, 0), (half_w, out_h - 1), (220, 220, 220), 2)
+        sheet_items.append((idx, scene, tile))
+
+    if not sheet_items:
+        return []
+    written = _build_contact_sheets(sheet_items, output_dir=output_dir)
+    renamed: list[Path] = []
+    for p in written:
+        target = p.with_name(f"export_{p.name}")
+        p.replace(target)
+        renamed.append(target)
+    return renamed
 
 
 def _export_still_jpeg(
@@ -861,6 +939,7 @@ def export_editor_bundle(
                 scene_cmds,
             )
 
+        stabilize_yaw = not needs_deshake
         if scene.media_type == "video_360" and src.suffix.lower() == ".insv":
             scene_stitcher = (
                 Insta360RsStitcher(
@@ -885,6 +964,7 @@ def export_editor_bundle(
             pre_trimmed = True
             rotate_180 = rotate_180 or used_fallback
             needs_deshake = needs_deshake or used_fallback or (scene_stitcher.stabilization == "off")
+            stabilize_yaw = (scene_stitcher.stabilization == "flow-state") and not needs_deshake
         elif scene.media_type == "photo_360" and not dry_run:
             kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
             frame = load_photo_bgr(src)
@@ -914,6 +994,7 @@ def export_editor_bundle(
                     rotate_180=rotate_180,
                     roll_deg=roll_deg,
                     deshake=needs_deshake,
+                    stabilize_yaw=stabilize_yaw,
                 )
             )
         else:
@@ -1043,6 +1124,11 @@ def export_editor_bundle(
     storyboard_path.write_text(
         render_editor_storyboard(plan, exported_names, scene_assets=scene_extra_assets), encoding="utf-8"
     )
+
+    if not dry_run and clip_paths:
+        sheets = render_export_contact_sheets(plan, clip_paths, output_dir=output_dir)
+        if sheets:
+            _log(f"[export] Wrote {len(sheets)} post-export contact sheet(s) in {output_dir}")
 
     return ExportResult(
         output_dir=output_dir,

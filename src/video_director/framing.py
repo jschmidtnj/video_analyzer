@@ -393,14 +393,6 @@ def _catmull_rom(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
     )
 
 
-def _catmull_rom(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
-    u2 = u * u
-    u3 = u2 * u
-    return 0.5 * (
-        (2.0 * p1) + (-p0 + p2) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3
-    )
-
-
 def interpolate_camera_pose(keyframes: list[CameraKeyframe], t: float) -> CameraKeyframe:
     """Smooth interpolation across sorted CameraKeyframes (cosine for 2, Catmull-Rom for 3+)."""
     if not keyframes:
@@ -462,4 +454,81 @@ def has_animated_keyframes(scene: PlannedScene) -> bool:
     return any(
         abs(k.yaw - first.yaw) > 0.25 or abs(k.pitch - first.pitch) > 0.25 or abs(k.fov - first.fov) > 0.25
         for k in scene.keyframes[1:]
+    )
+
+
+def smooth_yaw_jitter_series(
+    frame_dyaw_deg: list[float],
+    fps: float = 30.0,
+    sigma_sec: float = 0.45,
+    max_offset_deg: float = 25.0,
+) -> list[float]:
+    """Extract high-frequency yaw jitter (deg) to add to virtual camera yaw to cancel wrist wobble.
+
+    Given per-frame equatorial image shifts `frame_dyaw_deg` (positive = world shifted right / +yaw),
+    integrates cumulative yaw, low-pass filters slow intentional camera turns with a Gaussian kernel,
+    and returns the high-frequency residual `cum - smooth` clamped to `[-max_offset_deg, +max_offset_deg]`.
+    """
+    n = len(frame_dyaw_deg)
+    if n < 5:
+        return [0.0] * n
+    cum = np.cumsum(np.asarray(frame_dyaw_deg, dtype=np.float64))
+    sigma = max(2.0, sigma_sec * max(1.0, fps))
+    ksize = int(math.ceil(sigma * 6.0)) | 1
+    ksize = max(5, min(ksize, (n * 2) | 1))
+    smooth = cv2.GaussianBlur(cum.reshape(1, -1), (ksize, 1), sigma, borderType=cv2.BORDER_REPLICATE).ravel()
+    jitter = np.clip(cum - smooth, -max_offset_deg, max_offset_deg)
+    return [float(x) for x in jitter]
+
+
+def estimate_equirect_yaw_jitter(
+    equirect_path: Path,
+    start: float = 0.0,
+    end: float | None = None,
+    pre_trimmed: bool = True,
+    sigma_sec: float = 0.45,
+    max_offset_deg: float = 25.0,
+    min_response: float = 0.08,
+) -> list[float]:
+    """Estimate per-frame equatorial yaw jitter (degrees) on a horizon-leveled equirectangular clip."""
+    dxs_deg: list[float] = []
+    prev_band: np.ndarray | None = None
+    src_fps = 30.0
+    band_w, band_h = 320, 60
+
+    with av.open(str(equirect_path)) as container:
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        if stream.average_rate:
+            src_fps = float(stream.average_rate)
+        elif stream.guessed_rate:
+            src_fps = float(stream.guessed_rate)
+        if not pre_trimmed:
+            seek_video_stream(container, stream, start)
+
+        for frame in container.decode(stream):
+            ft = float(frame.time) if frame.time is not None else 0.0
+            if not pre_trimmed:
+                if ft < start:
+                    continue
+                if end is not None and ft > end:
+                    break
+            gray = frame.to_ndarray(format="gray")
+            h = gray.shape[0]
+            band = cv2.resize(gray[h // 3 : (2 * h) // 3, :], (band_w, band_h), interpolation=cv2.INTER_AREA).astype(
+                np.float32
+            )
+            if prev_band is None:
+                dxs_deg.append(0.0)
+            else:
+                (dx, _dy), resp = cv2.phaseCorrelate(prev_band, band)
+                dyaw = float(dx) * (360.0 / band_w) if resp >= min_response else 0.0
+                dxs_deg.append(dyaw)
+            prev_band = band
+
+    return smooth_yaw_jitter_series(
+        dxs_deg,
+        fps=src_fps,
+        sigma_sec=sigma_sec,
+        max_offset_deg=max_offset_deg,
     )

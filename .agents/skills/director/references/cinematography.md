@@ -26,14 +26,18 @@ Framing, pacing, storytelling, and visual QA guidelines for the Video Director A
 - **Keep pans gentle (`4–10°/s`):** Prefer slow, deliberate 2-keyframe pans; avoid jarring whip-pans (`>12°/s`).
 - **Stay clear of the dual-lens seam (`yaw = ±90°`, `75°–105°`):** Avoid parking close objects, faces, or uniform backgrounds in `75°–105°` where dual lenses meet; prefer angles near `0°` or `±180°`.
 - **Keep FOV natural (`84°–102°`):** Avoid `fov > 104°`, which stretches faces and vertical lines near the frame edges.
-- **Protect headroom:** For close-up people (`h >= 45°`), lift `pitch` by `+4°` to `+10°` so heads are never clipped.
+- **Protect headroom & account for `flow-state` horizon leveling:**
+  - Raw `.lrv` previews and `*_analysis.json` coordinates are **not** gyro-leveled, whereas final `flow-state` export levels `pitch=0°` to true gravity.
+  - When a 360° camera is handheld or on a selfie stick at waist/chest height, `pitch=0°` in the leveled export points at chest level and negative pitch (`-8°` to `-14°`) crops off faces — even if the tilted `.lrv` preview showed faces! For handheld/walking shots of people, prefer neutral-to-upward pitch (`0°` to `+12°`, lifting by `+4°` to `+10°` for close-up people with `h >= 45°`) so faces and headroom survive horizon leveling.
+  - Conversely, for underwater or elevated overlook shots where the focal subject (reef, marine life, canyon floor) lies **below** the camera, use negative pitch (`-15°` to `-35°`) rather than positive pitch (which aims up at the water surface or sky once leveled).
 - **Center the intended subject & clear occlusions:** Aim `yaw`/`pitch` directly at the scene's focal subject and keep hands, mounts, straps, shoulders, walls, and unintended bystanders out of frame.
 - **Keep still photos moving:** Give `photo_360` a gentle 2-keyframe pan/zoom and `photo_flat` a `ken_burns` preset so stills blend naturally with video.
 
-## 5. Preview QA Checklist
-- Raw `.lrv` contact sheets and 480p `rough_cut.mp4` previews do **not** have gyro horizon leveling, so handheld tilt looks slanted in previews. Final `flow-state` export levels the horizon automatically.
+## 5. Preview & Post-Export QA Checklist
+- Raw `.lrv` contact sheets and 480p `rough_cut.mp4` previews do **not** have gyro horizon leveling, so handheld tilt looks slanted in previews and vertical pitch can shift once `flow-state` levels the horizon to gravity during final export.
 - Audit every contact-sheet tile for:
-  1. **Subject alignment & headroom** (not cropped; not aimed at empty sky, ceiling, floor, or walls).
+  1. **Subject alignment & headroom** (not cropped; not aimed at empty sky, ceiling, floor, chests, or walls).
   2. **Foreground occlusions** (hands, mounts, straps, walls, unintended bystanders).
   3. **Seam artifacts** (visible vertical line near `±90°`) and **visual variety** (no consecutive duplicate angles or monotonous stretches).
 - Whenever a 360° tile points off-subject or hits an obstruction, run `video-director peek-clip` to read the exact yaw from the labeled 4-view compass (`0° / +90° / 180° / -90°`) instead of guessing.
+- After `export-clips`, inspect the automatically generated `exports/export_contact_sheet*.jpg` (rendered from the actual horizon-leveled `.mp4` clips). If any scene's pitch shifted under `flow-state`, adjust `edit_plan.json` and re-run `export-clips --stitch` — it reuses `.stitch_cache` and completes in ~2 minutes.

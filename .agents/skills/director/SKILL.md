@@ -49,6 +49,6 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
    ```bash
    poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
    ```
-   - Writes numbered `.mp4` clips, `manifest.json`, `storyboard.md`, and `<project>_stitched.mp4`.
+   - Writes numbered `.mp4` clips, `manifest.json`, `storyboard.md`, `export_contact_sheet*.jpg` (for post-stabilization framing audit), and `<project>_stitched.mp4`.
    - Defaults to highest quality (`flow-state`, `optical-flow`, native full-res, `1080p`; override with `--resolution 720p|1080p|1440p|4k`).
-   - For faster exports, pass `--stitch-width 5760 --stitching-optimization dynamic`. Verify `<project>_stitched.mp4` with `ffprobe` when done.
+   - For faster exports, pass `--stitch-width 5760 --stitching-optimization dynamic`. Verify `<project>_stitched.mp4` with `ffprobe` and inspect `export_contact_sheet*.jpg` when done (any pitch/yaw tweaks re-export in ~2 minutes from `.stitch_cache`).

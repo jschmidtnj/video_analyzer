@@ -192,6 +192,8 @@ def render_previews(
         sheet_items.append((idx, scene, tile_img))
 
     if sheet_items:
+        for stale_sheet in output_dir.glob("contact_sheet*.jpg"):
+            stale_sheet.unlink(missing_ok=True)
         written.extend(_build_contact_sheets(sheet_items, output_dir))
 
     return written

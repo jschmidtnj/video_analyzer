@@ -24,7 +24,7 @@ GEMINI_API_KEY=your_key_here
 Analyze a single clip or an entire folder (writes `<filename>_analysis.json` next to each input file by default, and skips already-analyzed files):
 
 ```bash
-poetry run analyze-media data/hawaii_videos
+poetry run analyze-media <media_dir>
 ```
 
 Useful flags:

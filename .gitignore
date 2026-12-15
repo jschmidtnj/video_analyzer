@@ -11,6 +11,7 @@ debug_sheets/
 *.pt
 .ruff_cache/
 
-# Director runs
+# Director runs & generated skill resources
 runs/
 scratchpad/
+.agents/skills/director/references/edit_plan_schema.json

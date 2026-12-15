@@ -41,28 +41,17 @@ You are an expert Video Director and 360-degree Editor creating or refining an
 edit plan for a video exported as editor export data or stitched with FFmpeg.
 
 Workflow (use your fast native tools — do NOT read the full catalog.json file):
-1. Read `catalog_index.json` (compact) or call `search_catalog(...)` to find
-   high-sharpness, high-stability candidate clips across the media library.
-2. Call `inspect_clips([...])` ONLY for your shortlisted clip filenames to get
-   exact segment timestamps and spherical `yaw`/`pitch`/`w`/`h` coordinates.
-3. For 360-degree clips (`video_360`, `photo_360`), set `keyframes` using the
-   object `yaw` and `pitch` coordinates (`fov` around 80-100 degrees; avoid
-   `fov > 104°` to prevent wide-angle edge stretching on faces). Adding 2+
-   keyframes produces smooth cosine ease-in-out pans and zooms (`fov` changes)
-   on both 360° videos and 360° photos. Avoid parking close subjects right on
-   the dual-lens stitch boundary (`yaw = ±90°`) when a cleaner angle near `0°`
-   or `±180°` is available. For `photo_flat`, set `ken_burns` (`"zoom_in"`,
-   `"zoom_out"`, `"pan_left"`, or `"pan_right"`) for gentle motion. For
-   close-up people (`h >= 45°`), lift `pitch` by +6° to +10° and widen `fov`
-   to 98-104° so heads are not cropped — or set `track_object: "person"` to
-   auto-generate smooth, headroom-biased tracking keyframes.
+1. Read `.agents/skills/director/references/cinematography.md` for editorial
+   principles and 360-degree framing/export invariants.
+2. Read `catalog_index.json` (compact) or call `search_catalog(...)` to shortlist
+   strong candidate clips across the media library.
+3. Call `inspect_clips([...])` ONLY for your shortlisted clip filenames to get
+   exact segment timestamps, speech timings, and spherical `yaw`/`pitch` data.
 4. Call `save_edit_plan(plan_json)` to validate (Pydantic + on-disk file check)
    and write the plan. If it returns validation errors, fix them and call
    `save_edit_plan` again until it succeeds.
-5. Before each major batch of tool calls (e.g., shortlisting chapters, inspecting
-   clips, writing the plan, or reviewing contact sheets), emit a single concise
-   sentence explaining your current editorial decision so progress logs stay
-   informative.
+5. Before each major batch of tool calls, emit a single concise sentence
+   summarizing what you're doing next so progress logs stay informative.
 """
 
 
@@ -131,6 +120,16 @@ def build_director_tools(
     return [search_catalog, inspect_clips, save_edit_plan]
 
 
+DEFAULT_EDIT_PLAN_SCHEMA_PATH = Path(".agents/skills/director/references/edit_plan_schema.json")
+
+
+def write_edit_plan_schema(path: Path = DEFAULT_EDIT_PLAN_SCHEMA_PATH) -> Path:
+    """Write the live EditPlan JSON schema to a gitignored skill reference file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(EditPlan.model_json_schema(), indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def build_director_prompt(
     catalog_path: Path,
     output_plan_path: Path,
@@ -139,21 +138,20 @@ def build_director_prompt(
     aspect_ratio: AspectRatio,
     project_name: str,
     catalog_index_path: Path | None = None,
+    schema_path: Path | None = None,
 ) -> str:
     """Build the task prompt passed to the Antigravity Director Agent."""
-    schema_json = json.dumps(EditPlan.model_json_schema(), indent=2)
+    resolved_schema = write_edit_plan_schema(schema_path or DEFAULT_EDIT_PLAN_SCHEMA_PATH)
     index_line = f"- **Compact catalog index:** `{catalog_index_path}`\n" if catalog_index_path is not None else ""
     return (
-        f"Create an EditPlan for `{output_plan_path}` using your `search_catalog`, "
-        f"`inspect_clips`, and `save_edit_plan` tools.\n\n"
+        f"Create an `EditPlan` JSON file at `{output_plan_path}`.\n\n"
         f"- **Project name:** {project_name}\n"
         f"{index_line}"
-        f"- **Full catalog (queried via tools):** `{catalog_path}`\n"
+        f"- **Full catalog:** `{catalog_path}` (inspect shortlisted clips only — do not read end-to-end)\n"
+        f"- **EditPlan JSON schema:** `{resolved_schema}` (read this file for exact field names and constraints)\n"
         f"- **Creative brief:** {creative_prompt}\n"
         f"- **Target total duration:** ~{target_duration_sec} seconds\n"
-        f"- **Aspect ratio:** {aspect_ratio}\n\n"
-        f"Call `save_edit_plan(plan_json)` with JSON matching this `EditPlan` schema:\n"
-        f"```json\n{schema_json}\n```\n"
+        f"- **Aspect ratio:** {aspect_ratio}\n"
     )
 
 
@@ -349,7 +347,6 @@ def _run_agy_cli_session(
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
-    max_qa_rounds: int = 2,
     max_validation_retries: int = 2,
     check_files: bool = True,
     agy_bin: str = "agy",
@@ -360,15 +357,31 @@ def _run_agy_cli_session(
     catalog = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
     source_dir = Path(catalog.source_dir).resolve()
     add_dirs = [source_dir] if source_dir.exists() else []
+    p_dir = previews_dir or (output_plan_path.parent / "previews")
+
+    qa_instructions = ""
+    if enable_preview_qa:
+        qa_instructions = (
+            f"\n- `poetry run video-director preview-edit {output_plan_path} -o {p_dir}` "
+            f"(renders fast `.lrv` contact sheets; omit `--video` during QA)\n\n"
+            f"After writing `{output_plan_path}`, run `validate-plan` and `preview-edit`, then visually inspect "
+            f"the resulting `{p_dir}/contact_sheet*.jpg` image(s) (checking both Start and End of each tile). "
+            f"Use `peek-clip` whenever an angle needs adjustment, fix any framing, obstruction, pacing, or "
+            f"speech-boundary issues, and re-run `validate-plan` + `preview-edit` until you are satisfied the plan is clean."
+        )
 
     cli_prompt = (
         f"{initial_prompt}\n\n"
-        f"Note: Read `.agents/skills/director/references/cinematography.md` for framing and pacing guidance. "
-        f"Write `{output_plan_path}` directly as JSON. To inspect shortlisted clips, ONLY run "
-        f"`poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...` or "
-        f"`poetry run video-director peek-clip {source_dir}/<file> --t <sec> -o <out.jpg>` "
-        f"(do not run other shell commands) and read `catalog_index.json` directly with your file-reading tool. "
-        f"Before each major batch of tool calls (shortlisting, inspecting clips, drafting the plan, or QA), "
+        f"Note: Read `.agents/skills/director/references/cinematography.md` for framing and pacing guidance, "
+        f"and read `catalog_index.json` directly with your file-reading tool. "
+        f"Write `{output_plan_path}` directly as JSON.\n\n"
+        f"You have direct access to these `video-director` CLI commands:\n"
+        f"- `poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...`\n"
+        f"- `poetry run video-director peek-clip {source_dir}/<file> --t <sec> -o {p_dir}/peek_<id>.jpg`\n"
+        f"- `poetry run video-director validate-plan {output_plan_path} --catalog {catalog_path}` "
+        f"(checks schema, source files, and speech-boundary cuts)"
+        f"{qa_instructions}\n\n"
+        f"Before each major batch of tool calls (shortlisting, inspecting clips, drafting, or QA), "
         f"output a brief 1-sentence progress note summarizing what you're doing next."
     )
 
@@ -401,87 +414,12 @@ def _run_agy_cli_session(
 
     plan = _invoke_and_validate(cli_prompt, continue_session=False)
 
-    if enable_preview_qa and max_qa_rounds > 0:
-        from video_director.framing import find_speech_boundary_issues
-
-        p_dir = previews_dir or (output_plan_path.parent / "previews")
-        for qa_round in range(1, max_qa_rounds + 1):
-            for stale_sheet in p_dir.glob("contact_sheet*.jpg"):
-                stale_sheet.unlink(missing_ok=True)
-            preview_files = render_previews(plan, output_dir=p_dir)
-            contact_sheets = sorted(p for p in preview_files if p.name.startswith("contact_sheet"))
-            speech_issues = find_speech_boundary_issues(plan, catalog_path=catalog_path)
-            if not contact_sheets and not speech_issues:
-                break
-            print(
-                f"[director] Visual QA round {qa_round}/{max_qa_rounds} "
-                f"({len(contact_sheets)} contact sheet(s), {len(speech_issues)} speech warning(s))...",
-                flush=True,
-            )
-
-            sheet_paths = ", ".join(str(p) for p in contact_sheets)
-            speech_block = ""
-            if speech_issues:
-                lines = [
-                    f"  - #{it.scene_index:02d} `{it.scene_id}` cuts {it.edge} at {it.cut_time:.1f}s "
-                    f'inside [{it.phrase_start:.1f}-{it.phrase_end:.1f}s] "{it.phrase_text}"'
-                    for it in speech_issues
-                ]
-                speech_block = (
-                    "\n\n**Speech-boundary warnings (fix these trim points to natural pauses with ~0.15s margin):**\n"
-                    + "\n".join(lines)
-                )
-
-            if qa_round == 1:
-                round_guidance = (
-                    "Critique this edit like a senior editor across four checks:\n"
-                    "1. **Match the image to the moment:** Compare every tile against what the scene is about "
-                    "(its `id`, `title`, `notes`, or spoken reaction). If people are looking at, reacting to, or "
-                    "filming something off-screen, the viewer should actually see it — reframe or reveal it from "
-                    "the 360° sphere, pair it with a shot that shows it, or drop the clip.\n"
-                    "2. **Clip quality & story arc:** Drop mundane, weak, or redundant shots (plain walls, "
-                    "feet/pavement, parking lots, awkward indoor angles, dark/empty lead-ins, or near-duplicate "
-                    "back-to-back shots) and replace them with stronger moments from the catalog. Weight standout "
-                    "highlights with more screen time and make sure the opening and closing shots feel memorable.\n"
-                    "3. **Framing, obstructions & motion (inspect BOTH Start left and End right of every tile):** "
-                    "Fix off-subject drift, cropped faces, cramped extreme close-ups, straps/shirts/hands/railings, "
-                    "or panning onto bystanders. When clearing an obstruction on a 360° shot, run `peek-clip` at "
-                    "BOTH start and end timestamps to read exact clean angles instead of guessing. Prefer locked-off "
-                    "or subtle push-in framing on close-up dialogue, and account for `flow-state` horizon leveling "
-                    '(neutral-to-positive pitch on handheld human shots; negative pitch and `"color_grade": '
-                    '"underwater"` on underwater shots).\n'
-                    "4. **Timing & speech:** Trim past dead/dark lead-ins, fix any speech-boundary warnings below so "
-                    "no clip cuts mid-sentence, and keep total duration within ±5% of the target."
-                )
-            else:
-                round_guidance = (
-                    "Verify every change from the previous round on these newly rendered contact sheets:\n"
-                    "- Confirm that previously flagged obstructions, dark edges, cropped faces, and speech cuts are "
-                    "fully resolved and no new defects were introduced.\n"
-                    "- **Only edit scenes with a genuine remaining defect** — do not churn scenes that already look "
-                    "strong. If the cut is clean and well-paced, leave the file untouched and confirm it is ready."
-                )
-            qa_prompt = (
-                f"[Visual QA Round {qa_round}/{max_qa_rounds}] Rendered `.lrv` proxy previews into `{p_dir}` "
-                f"({len(preview_files)} files). Inspect the contact sheet image(s): {sheet_paths} "
-                f"(animated `[PAN]` tiles show Start left -> End right).\n\n"
-                f"{round_guidance}\n"
-                f"For any 360° tile that needs a better angle, run "
-                f"`poetry run video-director peek-clip {source_dir}/<source_file> --t <sec> -o {p_dir}/peek_<scene_id>.jpg` "
-                f"and read the 2x2 compass image (0°/+90°/180°/-90°) instead of guessing."
-                f"{speech_block}\n\n"
-                f"If any scene needs fixing, update `{output_plan_path}` directly; otherwise leave it untouched and confirm."
-            )
-            before_json = output_plan_path.read_text(encoding="utf-8")
-            plan = _invoke_and_validate(qa_prompt, continue_session=True)
-            after_json = output_plan_path.read_text(encoding="utf-8")
-            if after_json == before_json and not find_speech_boundary_issues(plan, catalog_path=catalog_path):
-                print(f"[director] Visual QA converged after round {qa_round} (no further edits).", flush=True)
-                break
-            if qa_round == max_qa_rounds:
-                for stale_sheet in p_dir.glob("contact_sheet*.jpg"):
-                    stale_sheet.unlink(missing_ok=True)
-                render_previews(plan, output_dir=p_dir)
+    if enable_preview_qa:
+        plan_mtime = output_plan_path.stat().st_mtime
+        existing_sheets = list(p_dir.glob("contact_sheet*.jpg")) if p_dir.exists() else []
+        sheets_fresh = bool(existing_sheets) and all(s.stat().st_mtime >= plan_mtime for s in existing_sheets)
+        if not sheets_fresh:
+            render_previews(plan, output_dir=p_dir)
 
     return plan
 
@@ -499,7 +437,6 @@ def run_director_agent(
     runner: DirectorRunner = "cli",
     previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
-    max_qa_rounds: int = 2,
     max_validation_retries: int = 2,
     check_files: bool = True,
     stream_output: bool = True,
@@ -523,7 +460,6 @@ def run_director_agent(
             thinking_level=thinking_level,
             previews_dir=previews_dir,
             enable_preview_qa=enable_preview_qa,
-            max_qa_rounds=max_qa_rounds,
             max_validation_retries=max_validation_retries,
             check_files=check_files,
         )
@@ -557,7 +493,6 @@ def run_refine_agent(
     runner: DirectorRunner = "cli",
     previews_dir: Path | None = None,
     enable_preview_qa: bool = True,
-    max_qa_rounds: int = 2,
     check_files: bool = True,
     stream_output: bool = True,
 ) -> EditPlan:
@@ -565,11 +500,10 @@ def run_refine_agent(
     current_json = plan_path.read_text(encoding="utf-8")
     target_out = output_plan_path or plan_path
     refine_prompt = (
-        f"Refine the existing EditPlan below according to this feedback:\n\n"
+        f"Refine the existing `EditPlan` below according to this feedback and write the updated JSON to `{target_out}`.\n\n"
         f"**Feedback:** {feedback}\n\n"
         f"Keep scenes that already work well unchanged (so `--skip-existing` avoids re-exporting them), "
-        f"use `search_catalog` / `inspect_clips` if you need replacement clips, and call "
-        f"`save_edit_plan(plan_json)` to save the updated plan to `{target_out}`.\n\n"
+        f"and inspect shortlisted clips from `{catalog_path}` if you need replacements.\n\n"
         f"Current `EditPlan`:\n```json\n{current_json}\n```\n"
     )
     if runner == "cli":
@@ -581,7 +515,6 @@ def run_refine_agent(
             thinking_level=thinking_level,
             previews_dir=previews_dir,
             enable_preview_qa=enable_preview_qa,
-            max_qa_rounds=max_qa_rounds,
             check_files=check_files,
         )
     return asyncio.run(

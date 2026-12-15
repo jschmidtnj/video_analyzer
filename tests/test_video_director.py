@@ -118,6 +118,7 @@ def test_build_catalog_sorts_and_summarizes(tmp_path: Path) -> None:
 
 
 def test_director_prompt_includes_schema_and_brief(tmp_path: Path) -> None:
+    schema_file = tmp_path / "edit_plan_schema.json"
     prompt = build_director_prompt(
         catalog_path=tmp_path / "catalog.json",
         catalog_index_path=tmp_path / "catalog_index.json",
@@ -126,10 +127,13 @@ def test_director_prompt_includes_schema_and_brief(tmp_path: Path) -> None:
         target_duration_sec=90,
         aspect_ratio="16:9",
         project_name="trip_recap",
+        schema_path=schema_file,
     )
     assert "Upbeat 90s travel highlight reel" in prompt
     assert "catalog_index.json" in prompt
-    assert "PlannedScene" in prompt
+    assert str(schema_file) in prompt
+    assert schema_file.exists()
+    assert "PlannedScene" in schema_file.read_text(encoding="utf-8")
 
 
 def test_export_editor_bundle_dry_run_and_stitch_cache(tmp_path: Path) -> None:
@@ -1049,7 +1053,7 @@ def test_find_speech_boundary_issues_and_underwater_color_grade(tmp_path: Path) 
     assert UNDERWATER_COLOR_FILTER in vf
 
 
-def test_agy_cli_multi_round_qa_loop_and_early_exit(tmp_path: Path, monkeypatch) -> None:
+def test_agy_cli_autonomous_single_session_and_fallback_preview(tmp_path: Path, monkeypatch) -> None:
     from video_director import director
     from video_director.catalog import MediaCatalog
 
@@ -1059,36 +1063,29 @@ def test_agy_cli_multi_round_qa_loop_and_early_exit(tmp_path: Path, monkeypatch)
     plan_path = tmp_path / "edit_plan.json"
     previews_dir = tmp_path / "previews"
     previews_dir.mkdir()
-    # Stale sheet from an earlier larger plan that must be cleaned up
-    stale_sheet = previews_dir / "contact_sheet_p5.jpg"
-    stale_sheet.write_bytes(b"stale")
 
-    base_plan = EditPlan(
-        project_name="qa_loop_test",
-        source_dir=str(tmp_path),
-        scenes=[PlannedScene(id="s1", source_file="a.mp4", media_type="video_flat", start=0.0, end=5.0)],
-    )
-    refined_plan = EditPlan(
-        project_name="qa_loop_test",
+    valid_plan = EditPlan(
+        project_name="autonomous_test",
         source_dir=str(tmp_path),
         scenes=[PlannedScene(id="s1", source_file="a.mp4", media_type="video_flat", start=1.0, end=6.0)],
     )
 
-    calls: list[str] = []
+    calls: list[tuple[str, bool]] = []
+    fallback_renders: list[Path] = []
 
     def fake_run_agy(cmd: list[str], stream_output: bool = True) -> None:
         prompt_text = cmd[cmd.index("-p") + 1]
-        calls.append(prompt_text)
+        calls.append((prompt_text, "-c" in cmd))
         if len(calls) == 1:
-            plan_path.write_text(base_plan.model_dump_json(indent=2), encoding="utf-8")
-        elif len(calls) == 2:
-            # Round 1 modifies the plan
-            plan_path.write_text(refined_plan.model_dump_json(indent=2), encoding="utf-8")
-        # Round 2 leaves edit_plan.json untouched -> should exit early before Round 3
+            # First attempt writes invalid JSON to exercise the lightweight validation safety net
+            plan_path.write_text("{not valid json", encoding="utf-8")
+        else:
+            plan_path.write_text(valid_plan.model_dump_json(indent=2), encoding="utf-8")
 
     def fake_render_previews(plan: EditPlan, output_dir: Path, width: int = 640) -> list[Path]:
-        sheet = output_dir / "contact_sheet_p1.jpg"
+        sheet = output_dir / "contact_sheet.jpg"
         sheet.write_bytes(b"jpg")
+        fallback_renders.append(sheet)
         return [sheet]
 
     monkeypatch.setattr(director, "resolve_agy_bin", lambda *a, **kw: "/usr/local/bin/agy")
@@ -1101,12 +1098,39 @@ def test_agy_cli_multi_round_qa_loop_and_early_exit(tmp_path: Path, monkeypatch)
         initial_prompt="draft plan",
         previews_dir=previews_dir,
         enable_preview_qa=True,
-        max_qa_rounds=3,
         check_files=False,
     )
-    # 1 initial draft + Round 1 (edited) + Round 2 (clean -> early exit; Round 3 skipped)
-    assert len(calls) == 3
-    assert "[Visual QA Round 1/3]" in calls[1]
-    assert "[Visual QA Round 2/3]" in calls[2]
-    assert not stale_sheet.exists()
+
+    # 1 initial autonomous call + 1 validation retry (no forced external QA rounds)
+    assert len(calls) == 2
+    assert calls[0][1] is False
+    assert calls[1][1] is True
+    assert "validate-plan" in calls[0][0]
+    assert "preview-edit" in calls[0][0]
+    assert "peek-clip" in calls[0][0]
+    assert "inspect-clips" in calls[0][0]
+    assert "Validation error" in calls[1][0]
+    # Agent didn't leave fresh contact sheets -> fallback rendered once
+    assert len(fallback_renders) == 1
     assert out_plan.scenes[0].start == 1.0
+
+    # If the agent already rendered a fresh contact sheet, Python does not re-render
+    calls.clear()
+    fallback_renders.clear()
+
+    def fake_run_agy_with_preview(cmd: list[str], stream_output: bool = True) -> None:
+        calls.append((cmd[cmd.index("-p") + 1], "-c" in cmd))
+        plan_path.write_text(valid_plan.model_dump_json(indent=2), encoding="utf-8")
+        (previews_dir / "contact_sheet.jpg").write_bytes(b"fresh")
+
+    monkeypatch.setattr(director, "run_agy_subprocess", fake_run_agy_with_preview)
+    director._run_agy_cli_session(
+        catalog_path=cat_path,
+        output_plan_path=plan_path,
+        initial_prompt="draft plan",
+        previews_dir=previews_dir,
+        enable_preview_qa=True,
+        check_files=False,
+    )
+    assert len(calls) == 1
+    assert len(fallback_renders) == 0

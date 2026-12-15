@@ -49,7 +49,7 @@ poetry run video-director chat data/hawaii_videos --name $PROJECT
 
 ### Option B: Non-Interactive Plan (`plan-edit`)
 
-Generates `edit_plan.json` directly with 2 autonomous visual + speech QA rounds by default (pass `--qa-rounds 3` for extra polish or `--qa-rounds 0` to skip):
+Generates `edit_plan.json` in a single autonomous Director session (the agent runs `validate-plan` and `preview-edit` itself to QA framing and speech boundaries; pass `--no-preview-qa` to skip):
 
 ```bash
 poetry run video-director plan-edit data/hawaii_videos \

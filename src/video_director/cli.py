@@ -91,10 +91,10 @@ def cmd_inspect_clips(
         0.0, "--min-sharpness", min=0.0, max=1.0, help="Only print segments with sharpness >= this value."
     ),
     max_segments: int = typer.Option(
-        8,
+        6,
         "--max-segments",
         min=0,
-        help="Max top segments per clip (0 = all segments; default 8 keeps output concise).",
+        help="Max top segments per clip (0 = all segments; default 6 keeps output concise).",
     ),
 ) -> None:
     """Print compact segment details and spherical coordinates for shortlisted clips."""

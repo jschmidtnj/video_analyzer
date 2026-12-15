@@ -28,7 +28,7 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
    ```
 2. **Shortlist & inspect** (never read the full `catalog.json` end-to-end):
    - Read `runs/<project>/catalog_index.json` (1 line/clip) or filter with `video-director search-catalog <catalog> --query "..." --min-sharpness 0.7`.
-   - Inspect only shortlisted clips in batches of 6–10 (`--max-segments 0` for all segments of a long clip):
+   - Inspect only shortlisted clips in batches of 3–5 (`--max-segments 0` for all segments of a long clip):
      ```bash
      poetry run video-director inspect-clips runs/<project>/catalog.json <file1.insv> <file2.insv> ...
      ```

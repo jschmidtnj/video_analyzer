@@ -318,15 +318,16 @@ def format_inspected_clips(
     clips: list[CatalogEntry],
     include_background: bool = False,
     min_sharpness: float = 0.0,
-    max_segments: int | None = 8,
+    max_segments: int | None = 6,
 ) -> str:
     """Format inspected clips as compact valid JSON (one line per segment) to avoid tool truncation."""
     lines = ["["]
     for ci, clip in enumerate(clips):
         clip_comma = "," if ci + 1 < len(clips) else ""
-        meta = clip.model_dump(exclude={"segments", "photo_objects", "proxy_file"}, exclude_none=True)
-        if isinstance(meta.get("summary"), str):
-            meta["summary"] = _truncate_text(meta["summary"], 140)
+        meta = clip.model_dump(
+            include={"file", "type", "captured_at", "duration"},
+            exclude_none=True,
+        )
         lines.append("  {")
         for k, v in meta.items():
             lines.append(f'    "{k}": {json.dumps(v, separators=(",", ":"))},')
@@ -354,18 +355,34 @@ def format_inspected_clips(
 
         segs = []
         for seg in filtered:
-            seg_d = seg.model_dump(exclude={"key_objects"}, exclude_none=True)
+            seg_d = seg.model_dump(exclude={"key_objects", "has_speech"}, exclude_none=True)
+            for metric in ("motion", "stability", "sharpness"):
+                if isinstance(seg_d.get(metric), float):
+                    seg_d[metric] = round(seg_d[metric], 2)
             if isinstance(seg_d.get("description"), str):
-                seg_d["description"] = _truncate_text(seg_d["description"], 150)
+                seg_d["description"] = _truncate_text(seg_d["description"], 120)
             if isinstance(seg_d.get("transcript"), str):
-                seg_d["transcript"] = _truncate_text(seg_d["transcript"], 100)
+                seg_d["transcript"] = _truncate_text(seg_d["transcript"], 160)
+            elif seg.has_speech:
+                seg_d["has_speech"] = True
+
+            raw_objs = [o for o in seg.key_objects if include_background or o.prominence != "background"]
+            if not include_background:
+                described = [o for o in raw_objs if o.prominence in ("primary", "secondary") or o.description]
+                if described:
+                    raw_objs = described
+                raw_objs = raw_objs[:2]
+
             objs = []
-            for o in seg.key_objects:
-                if not include_background and o.prominence == "background":
-                    continue
-                od = o.model_dump(exclude_none=True)
+            for o in raw_objs:
+                od = o.model_dump(exclude={"start_pitch", "end_pitch"}, exclude_none=True)
+                if od.get("facing_camera") is False:
+                    od.pop("facing_camera", None)
+                for deg_field in ("yaw", "pitch", "start_yaw", "end_yaw", "w", "h"):
+                    if isinstance(od.get(deg_field), float):
+                        od[deg_field] = round(od[deg_field])
                 if isinstance(od.get("description"), str):
-                    od["description"] = _truncate_text(od["description"], 50)
+                    od["description"] = _truncate_text(od["description"], 40)
                 objs.append(od)
             if objs:
                 seg_d["key_objects"] = objs

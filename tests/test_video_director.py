@@ -864,6 +864,16 @@ def test_start_end_object_trajectory_and_peek_compass(tmp_path: Path) -> None:
     assert cli_res.exit_code == 0, cli_res.output
     assert cli_out.exists()
 
+    # Batch peek-clip with @timestamp specs writes one JPEG per spec into output dir
+    batch_dir = tmp_path / "peeks"
+    batch_res = runner.invoke(
+        app,
+        ["peek-clip", f"{photo}@0", f"{photo}@1.5", "-o", str(batch_dir), "--width", "240"],
+    )
+    assert batch_res.exit_code == 0, batch_res.output
+    assert (batch_dir / "peek_IMG_360_t0.jpg").exists()
+    assert (batch_dir / "peek_IMG_360_t2.jpg").exists()
+
     # _resolve_preview_media must auto-discover sibling LRV proxy when scene.proxy_file is omitted
     from video_director.preview import _resolve_preview_media
 

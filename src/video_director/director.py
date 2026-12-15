@@ -364,10 +364,13 @@ def _run_agy_cli_session(
         qa_instructions = (
             f"\n- `poetry run video-director preview-edit {output_plan_path} -o {p_dir}` "
             f"(renders fast `.lrv` contact sheets; omit `--video` during QA)\n\n"
+            f"Before writing `{output_plan_path}`, batch `peek-clip` across your shortlisted 360° candidates "
+            f"(especially competing clips for key chapters) to visually pick the cleanest clip and exact yaw up front. "
             f"After writing `{output_plan_path}`, run `validate-plan` and `preview-edit`, then visually inspect "
-            f"the resulting `{p_dir}/contact_sheet*.jpg` image(s) (checking both Start and End of each tile). "
-            f"Use `peek-clip` whenever an angle needs adjustment, fix any framing, obstruction, pacing, or "
-            f"speech-boundary issues, and re-run `validate-plan` + `preview-edit` until you are satisfied the plan is clean."
+            f"`{p_dir}/contact_sheet*.jpg` (checking both Start and End of every tile). Drop or replace weak, "
+            f"obstructed, dark, or off-subject scenes rather than forcing a bad clip to work, and use `edit_file` "
+            f"for targeted scene fixes instead of rewriting the whole JSON. Re-run `validate-plan` + `preview-edit` "
+            f"and inspect the updated contact sheets until every tile is clean and speech warnings are resolved."
         )
 
     cli_prompt = (
@@ -377,7 +380,8 @@ def _run_agy_cli_session(
         f"Write `{output_plan_path}` directly as JSON.\n\n"
         f"You have direct access to these `video-director` CLI commands:\n"
         f"- `poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...`\n"
-        f"- `poetry run video-director peek-clip {source_dir}/<file> --t <sec> -o {p_dir}/peek_<id>.jpg`\n"
+        f"- `poetry run video-director peek-clip -o {p_dir} {source_dir}/<file1>@<sec> {source_dir}/<file2>@<sec> ...` "
+        f"(batches multiple 360° compass peeks in one fast call)\n"
         f"- `poetry run video-director validate-plan {output_plan_path} --catalog {catalog_path}` "
         f"(checks schema, source files, and speech-boundary cuts)"
         f"{qa_instructions}\n\n"

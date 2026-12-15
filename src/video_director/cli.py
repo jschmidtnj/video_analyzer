@@ -569,21 +569,42 @@ def cmd_preview_edit(
 
 @app.command("peek-clip")
 def cmd_peek_clip(
-    media_path: Path = typer.Argument(
+    media_specs: list[str] = typer.Argument(
         ...,
-        dir_okay=False,
-        help="Path to a 360 video (.insv/.lrv) or photo (auto-uses sibling .lrv if .insv is archived).",
+        help="One or more 360 media paths, optionally with '@<sec>' (e.g. clip1.insv@12.5 clip2.insv@40).",
     ),
-    timestamp: float = typer.Option(0.0, "--t", "-t", min=0.0, help="Timestamp in seconds to sample (for videos)."),
-    output: Path = typer.Option(Path("peek_compass.jpg"), "--output", "-o", help="Output 2x2 compass JPEG path."),
+    timestamp: float = typer.Option(
+        0.0, "--t", "-t", min=0.0, help="Default timestamp in seconds (when '@sec' is omitted)."
+    ),
+    output: Path = typer.Option(
+        Path("peek_compass.jpg"),
+        "--output",
+        "-o",
+        help="Output JPEG path (single clip) or output directory (multiple clips).",
+    ),
     width: int = typer.Option(480, "--width", "-w", min=200, help="Width of each compass tile in pixels."),
 ) -> None:
-    """Render a fast 2x2 labeled 360-degree compass grid (0 / +90 / 180 / -90 deg) for exact yaw selection."""
+    """Render fast 2x2 labeled 360-degree compass grid(s) (0 / +90 / 180 / -90 deg) for exact yaw selection."""
     load_dotenv()
     from video_director.preview import render_clip_compass
 
-    out = render_clip_compass(media_path, timestamp_sec=timestamp, output_path=output, tile_width=width)
-    console.print(f"Wrote 360° compass -> [green]{out}[/green]")
+    def _parse_spec(spec: str) -> tuple[Path, float]:
+        if "@" in spec:
+            path_part, ts_part = spec.rsplit("@", 1)
+            try:
+                return Path(path_part), max(0.0, float(ts_part))
+            except ValueError:
+                pass
+        return Path(spec), timestamp
+
+    batch_mode = len(media_specs) > 1 or (output.exists() and output.is_dir()) or output.suffix == ""
+    if batch_mode:
+        output.mkdir(parents=True, exist_ok=True)
+    for spec in media_specs:
+        media_path, ts = _parse_spec(spec)
+        out_path = (output / f"peek_{media_path.stem}_t{int(round(ts))}.jpg") if batch_mode else output
+        out = render_clip_compass(media_path, timestamp_sec=ts, output_path=out_path, tile_width=width)
+        console.print(f"Wrote 360° compass -> [green]{out}[/green]")
 
 
 @app.command("export-clips")

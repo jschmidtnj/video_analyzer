@@ -28,9 +28,13 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
    ```
 2. **Shortlist & inspect** (never read the full `catalog.json` end-to-end):
    - Read `runs/<project>/catalog_index.json` (1 line/clip) or filter with `video-director search-catalog <catalog> --query "..." --min-sharpness 0.7`.
-   - Inspect only shortlisted clips in batches of 3–5 (`--max-segments 0` for all segments of a long clip):
+   - For each major chapter or activity, shortlist and inspect 2–3 candidate clips in batches of 3–5 (`--max-segments 0` for all segments of a long clip) so you pick the strongest moment instead of settling for the first match:
      ```bash
      poetry run video-director inspect-clips runs/<project>/catalog.json <file1.insv> <file2.insv> ...
+     ```
+   - Before drafting `edit_plan.json`, run a fast batched `peek-clip` across your shortlisted 360° candidates (especially competing clips for key chapters) to visually pick the cleanest clip and exact yaw up front instead of guessing from text:
+     ```bash
+     poetry run video-director peek-clip -o runs/<project>/previews <media_dir>/<file1.insv>@<sec> <media_dir>/<file2.insv>@<sec> ...
      ```
 3. **Draft `runs/<project>/edit_plan.json`** (`video_director.schemas.EditPlan`):
    - Apply [references/cinematography.md](references/cinematography.md) for arc, pacing, `clean_range` trims, and 360° camera craft.

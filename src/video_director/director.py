@@ -37,12 +37,12 @@ from video_director.schemas import AspectRatio, EditPlan
 DirectorRunner = Literal["sdk", "cli"]
 
 DIRECTOR_SYSTEM_INSTRUCTIONS = """\
-You are an expert Video Director and 360-degree Editor creating or refining an
-edit plan for a video exported as editor export data or stitched with FFmpeg.
+You are an expert Video Director and Editor creating or refining an edit plan
+for a video exported as editor export data or stitched with FFmpeg.
 
 Workflow (use your fast native tools — do NOT read the full catalog.json file):
 1. Read `.agents/skills/director/references/cinematography.md` for editorial
-   principles and 360-degree framing/export invariants.
+   principles and framing/export invariants.
 2. Read `catalog_index.json` (compact) or call `search_catalog(...)` to shortlist
    strong candidate clips across the media library.
 3. Call `inspect_clips([...])` ONLY for your shortlisted clip filenames to get
@@ -358,19 +358,35 @@ def _run_agy_cli_session(
     source_dir = Path(catalog.source_dir).resolve()
     add_dirs = [source_dir] if source_dir.exists() else []
     p_dir = previews_dir or (output_plan_path.parent / "previews")
+    has_360 = any(e.type in ("video_360", "photo_360") for e in catalog.entries)
+
+    peek_cmd_line = (
+        f"- `poetry run video-director peek-clip -o {p_dir} {source_dir}/<file1>@<sec> {source_dir}/<file2>@<sec> ...` "
+        f"(batches multiple 360° compass peeks in one fast call)\n"
+        if has_360
+        else ""
+    )
+    pre_draft_peek = (
+        f"Before writing `{output_plan_path}`, run fast batched `peek-clip` calls across 2-3 competing 360° "
+        f"candidates for every major chapter/activity so you visually discover the strongest clips and exact "
+        f"yaw angles up front. "
+        if has_360
+        else ""
+    )
 
     qa_instructions = ""
     if enable_preview_qa:
         qa_instructions = (
             f"\n- `poetry run video-director preview-edit {output_plan_path} -o {p_dir}` "
-            f"(renders fast `.lrv` contact sheets; omit `--video` during QA)\n\n"
-            f"Before writing `{output_plan_path}`, batch `peek-clip` across your shortlisted 360° candidates "
-            f"(especially competing clips for key chapters) to visually pick the cleanest clip and exact yaw up front. "
+            f"(renders fast preview contact sheets; omit `--video` during QA)\n\n"
+            f"{pre_draft_peek}"
             f"After writing `{output_plan_path}`, run `validate-plan` and `preview-edit`, then visually inspect "
-            f"`{p_dir}/contact_sheet*.jpg` (checking both Start and End of every tile). Drop or replace weak, "
-            f"obstructed, dark, or off-subject scenes rather than forcing a bad clip to work, and use `edit_file` "
-            f"for targeted scene fixes instead of rewriting the whole JSON. Re-run `validate-plan` + `preview-edit` "
-            f"and inspect the updated contact sheets until every tile is clean and speech warnings are resolved."
+            f"`{p_dir}/contact_sheet*.jpg` (checking both Start and End of every tile). Before editing, explicitly "
+            f"list every visual defect you see across the tiles (clipped faces, obstructions, dark/empty frames, "
+            f"missing subjects, or dropped key activities). Drop or replace weak or off-subject scenes rather than "
+            f"forcing a bad clip to work, and use `edit_file` for targeted scene fixes instead of rewriting the "
+            f"whole JSON. Re-run `validate-plan` + `preview-edit` and inspect the updated contact sheets until "
+            f"every tile is clean and speech warnings are resolved."
         )
 
     cli_prompt = (
@@ -380,8 +396,7 @@ def _run_agy_cli_session(
         f"Write `{output_plan_path}` directly as JSON.\n\n"
         f"You have direct access to these `video-director` CLI commands:\n"
         f"- `poetry run video-director inspect-clips {catalog_path} <file1> <file2> ...`\n"
-        f"- `poetry run video-director peek-clip -o {p_dir} {source_dir}/<file1>@<sec> {source_dir}/<file2>@<sec> ...` "
-        f"(batches multiple 360° compass peeks in one fast call)\n"
+        f"{peek_cmd_line}"
         f"- `poetry run video-director validate-plan {output_plan_path} --catalog {catalog_path}` "
         f"(checks schema, source files, and speech-boundary cuts)"
         f"{qa_instructions}\n\n"

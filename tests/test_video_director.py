@@ -803,6 +803,10 @@ def test_compact_catalog_index_and_inspect_formatting(tmp_path: Path) -> None:
     assert len(capped[0]["segments"]) == 3
     assert [s["start"] for s in capped[0]["segments"]] == sorted(s["start"] for s in capped[0]["segments"])
 
+    # Auto-budgeting caps segments per clip when inspecting large batches so tool output doesn't truncate
+    batch_parsed = json.loads(format_inspected_clips([cat2.entries[-1]] * 9))
+    assert all(len(c["segments"]) == 2 for c in batch_parsed)
+
 
 def test_start_end_object_trajectory_and_peek_compass(tmp_path: Path) -> None:
     import cv2
@@ -1065,9 +1069,14 @@ def test_find_speech_boundary_issues_and_underwater_color_grade(tmp_path: Path) 
 
 def test_agy_cli_autonomous_single_session_and_fallback_preview(tmp_path: Path, monkeypatch) -> None:
     from video_director import director
-    from video_director.catalog import MediaCatalog
+    from video_director.catalog import CatalogEntry, MediaCatalog
 
-    cat = MediaCatalog(source_dir=str(tmp_path), clip_count=0, total_duration_sec=0.0, entries=[])
+    cat = MediaCatalog(
+        source_dir=str(tmp_path),
+        clip_count=1,
+        total_duration_sec=10.0,
+        entries=[CatalogEntry(file="a.insv", type="video_360", duration=10.0, summary="360 clip")],
+    )
     cat_path = tmp_path / "catalog.json"
     cat_path.write_text(cat.model_dump_json(), encoding="utf-8")
     plan_path = tmp_path / "edit_plan.json"
@@ -1124,7 +1133,14 @@ def test_agy_cli_autonomous_single_session_and_fallback_preview(tmp_path: Path, 
     assert len(fallback_renders) == 1
     assert out_plan.scenes[0].start == 1.0
 
-    # If the agent already rendered a fresh contact sheet, Python does not re-render
+    # Flat-only catalog omits 360-only peek-clip; fresh contact sheet skips fallback render
+    flat_cat = MediaCatalog(
+        source_dir=str(tmp_path),
+        clip_count=1,
+        total_duration_sec=10.0,
+        entries=[CatalogEntry(file="a.mp4", type="video_flat", duration=10.0, summary="flat clip")],
+    )
+    cat_path.write_text(flat_cat.model_dump_json(), encoding="utf-8")
     calls.clear()
     fallback_renders.clear()
 
@@ -1143,4 +1159,5 @@ def test_agy_cli_autonomous_single_session_and_fallback_preview(tmp_path: Path, 
         check_files=False,
     )
     assert len(calls) == 1
+    assert "peek-clip" not in calls[0][0]
     assert len(fallback_renders) == 0

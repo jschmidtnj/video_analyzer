@@ -104,7 +104,7 @@ open runs/$PROJECT/previews/rough_cut.mp4
 
 Outputs numbered `.mp4` clips, editor export data (`manifest.json`, `storyboard.md`), and the stitched movie (`runs/$PROJECT/exports/${PROJECT}_stitched.mp4`).
 
-### Fast High-Quality 1080p (~10–15 min)
+### Fast High-Quality 1080p (~10-15 min)
 
 Uses `5760` equirectangular stitch width + `dynamic` seam optimization + `flow-state` horizon stabilization:
 

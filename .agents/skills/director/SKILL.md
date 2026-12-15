@@ -1,6 +1,6 @@
 ---
 name: director
-description: Video Director workflow for selecting clips from *_analysis.json files, planning 360-degree yaw/pitch/fov reframing into edit_plan.json, previewing .lrv frames, and generating editor export data + stitched videos via insta360-rs + FFmpeg.
+description: Video Director workflow for selecting clips from *_analysis.json files (flat or 360-degree video & photo), planning edits and optional 360-degree reframing into edit_plan.json, previewing frames, and generating editor export data + stitched videos via FFmpeg (and insta360-rs for 360 media).
 ---
 
 # Video Director Skill
@@ -28,17 +28,17 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
    ```
 2. **Shortlist & inspect** (never read the full `catalog.json` end-to-end):
    - Read `runs/<project>/catalog_index.json` (1 line/clip) or filter with `video-director search-catalog <catalog> --query "..." --min-sharpness 0.7`.
-   - For each major chapter or activity, shortlist and inspect 2–3 candidate clips in batches of 3–5 (`--max-segments 0` for all segments of a long clip) so you pick the strongest moment instead of settling for the first match:
+   - For each major chapter or activity, shortlist and inspect 2-3 candidate clips in batches of 3-5 (`--max-segments 0` for all segments of a long clip) so you pick the strongest moment instead of settling for the first match:
      ```bash
      poetry run video-director inspect-clips runs/<project>/catalog.json <file1.insv> <file2.insv> ...
      ```
-   - Before drafting `edit_plan.json`, run a fast batched `peek-clip` across your shortlisted 360° candidates (especially competing clips for key chapters) to visually pick the cleanest clip and exact yaw up front instead of guessing from text:
+   - For 360° media, before drafting `edit_plan.json`, run fast batched `peek-clip` calls across 2-3 competing candidates for **every** major chapter/activity so you visually discover hidden gems and exact yaw angles up front instead of relying on text alone:
      ```bash
      poetry run video-director peek-clip -o runs/<project>/previews <media_dir>/<file1.insv>@<sec> <media_dir>/<file2.insv>@<sec> ...
      ```
 3. **Draft `runs/<project>/edit_plan.json`** (`video_director.schemas.EditPlan`):
-   - Apply [references/cinematography.md](references/cinematography.md) for arc, pacing, `clean_range` trims, and 360° camera craft.
-   - Use 2+ `keyframes` for smooth 360° pans/zooms (using `start_yaw`/`end_yaw` when subjects move), `track_object: "person"` for automatic 3-fps local YOLO tracking, `ken_burns` on flat photos, and optional `photos: [{source_file, media_type, yaw, pitch, fov, caption}]` on any scene to export companion still JPEGs for editor canvas layouts.
+   - Apply [references/cinematography.md](references/cinematography.md) for arc, pacing, `clean_range` trims, and (for 360° media) camera craft.
+   - Use `ken_burns` on flat photos, optional 2+ `keyframes` for smooth 360° pans/zooms (using `start_yaw`/`end_yaw` when subjects move) or `track_object: "person"` for automatic 3-fps local YOLO tracking, and optional `photos: [{source_file, media_type, yaw, pitch, fov, caption}]` on any scene to export companion still JPEGs for editor canvas layouts.
 4. **Validate, preview & visually QA**:
    ```bash
    poetry run video-director validate-plan runs/<project>/edit_plan.json --catalog runs/<project>/catalog.json
@@ -55,7 +55,7 @@ Plan, preview, refine, and export a video edit from analyzed media (`*_analysis.
    ```
    - Writes numbered `.mp4` clips, `manifest.json`, `storyboard.md`, `export_contact_sheet*.jpg` (for post-stabilization framing audit), and `<project>_stitched.mp4`.
    - Defaults to highest quality (`flow-state`, `optical-flow`, native full-res, `1080p`; override with `--resolution 720p|1080p|1440p|4k`).
-   - For faster exports, pass `--stitch-width 5760 --stitching-optimization dynamic`. Verify `<project>_stitched.mp4` with `ffprobe` and run post-export visual QA on `export_contact_sheet*.jpg` to catch any `flow-state` horizon-leveling pitch shifts (re-exports only flagged clips in ~1–2 minutes from `.stitch_cache`):
+   - For faster exports, pass `--stitch-width 5760 --stitching-optimization dynamic`. Verify `<project>_stitched.mp4` with `ffprobe` and run post-export visual QA on `export_contact_sheet*.jpg` to catch any `flow-state` horizon-leveling pitch shifts (re-exports only flagged clips in ~1-2 minutes from `.stitch_cache`):
      ```bash
      poetry run video-director audit-export runs/<project>/edit_plan.json --exports-dir runs/<project>/exports/
      ```

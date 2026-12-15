@@ -321,6 +321,10 @@ def format_inspected_clips(
     max_segments: int | None = 6,
 ) -> str:
     """Format inspected clips as compact valid JSON (one line per segment) to avoid tool truncation."""
+    effective_max_segments = max_segments
+    if effective_max_segments is not None and effective_max_segments > 0 and len(clips) > 3:
+        effective_max_segments = min(effective_max_segments, max(2, 18 // len(clips)))
+
     lines = ["["]
     for ci, clip in enumerate(clips):
         clip_comma = "," if ci + 1 < len(clips) else ""
@@ -344,13 +348,13 @@ def format_inspected_clips(
             seg for seg in clip.segments if not (min_sharpness > 0.0 and (seg.sharpness or 0.0) < min_sharpness)
         ]
         omitted = 0
-        if max_segments is not None and max_segments > 0 and len(filtered) > max_segments:
-            omitted = len(filtered) - max_segments
+        if effective_max_segments is not None and effective_max_segments > 0 and len(filtered) > effective_max_segments:
+            omitted = len(filtered) - effective_max_segments
             ranked = sorted(
                 filtered,
                 key=lambda s: (s.sharpness or 0.0) + (s.stability or 0.0) + (0.2 if s.clean_range else 0.0),
                 reverse=True,
-            )[:max_segments]
+            )[:effective_max_segments]
             filtered = sorted(ranked, key=lambda s: s.start)
 
         segs = []

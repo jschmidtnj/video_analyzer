@@ -200,12 +200,15 @@ def _export_animated_360_clip(
     roll_deg: float = 0.0,
     deshake: bool = False,
     stabilize_yaw: bool = True,
+    precomputed_yaw_jitter: list[float] | None = None,
 ) -> list[str]:
     """Render smooth animated yaw/pitch/fov keyframe pans from an equirectangular MP4."""
     width, height = resolution
     src_fps = _probe_video_fps(equirect_path, fallback=fps)
     yaw_jitter: list[float] = []
-    if stabilize_yaw and not deshake:
+    if precomputed_yaw_jitter is not None:
+        yaw_jitter = precomputed_yaw_jitter
+    elif stabilize_yaw and not deshake:
         try:
             yaw_jitter = estimate_equirect_yaw_jitter(
                 equirect_path,
@@ -714,7 +717,23 @@ def export_editor_bundle(
             ffmpeg_input = dewarped_png
             effective_scene = scene.model_copy(update={"media_type": "photo_flat"})
 
-        if effective_scene.media_type == "video_360" and has_animated_keyframes(effective_scene) and not dry_run:
+        use_animated_360 = effective_scene.media_type == "video_360" and has_animated_keyframes(effective_scene)
+        static_yaw_jitter: list[float] | None = None
+        if effective_scene.media_type == "video_360" and not use_animated_360 and stabilize_yaw and not dry_run:
+            try:
+                est = estimate_equirect_yaw_jitter(
+                    ffmpeg_input,
+                    start=effective_scene.start,
+                    end=effective_scene.end,
+                    pre_trimmed=pre_trimmed,
+                )
+                if any(abs(c) >= 1.5 for c in est):
+                    use_animated_360 = True
+                    static_yaw_jitter = est
+            except Exception:
+                static_yaw_jitter = None
+
+        if use_animated_360 and not dry_run:
             scene_cmds.append(
                 _export_animated_360_clip(
                     scene=effective_scene,
@@ -729,6 +748,7 @@ def export_editor_bundle(
                     roll_deg=roll_deg,
                     deshake=needs_deshake,
                     stabilize_yaw=stabilize_yaw,
+                    precomputed_yaw_jitter=static_yaw_jitter,
                 )
             )
         else:

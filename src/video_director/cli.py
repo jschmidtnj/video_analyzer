@@ -665,6 +665,11 @@ def cmd_export_clips(
         "--keep-remote-cache",
         help="Keep temporarily downloaded Drive source files in .stitch_cache/.remote_cache after export.",
     ),
+    audit: bool = typer.Option(
+        True,
+        "--audit/--no-audit",
+        help="Run post-export visual QA on export_contact_sheet*.jpg to catch flow-state pitch shifts and fast re-export flagged clips from cache (default: on).",
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Print commands & generate manifest/storyboard without rendering."
     ),
@@ -684,15 +689,17 @@ def cmd_export_clips(
             console.print(f"[bold red]{exc}[/bold red]")
             raise typer.Exit(code=2) from exc
 
+    stitcher = Insta360RsStitcher(
+        binary=insta360_bin,
+        stitching_optimization=stitching_optimization,
+        backend=backend,
+        width=stitch_width if stitch_width > 0 else None,
+    )
+    fetcher = DriveMediaFetcher.from_env(folder_override=drive_folder)
     result = export_editor_bundle(
         plan=plan,
         output_dir=output_dir,
-        stitcher=Insta360RsStitcher(
-            binary=insta360_bin,
-            stitching_optimization=stitching_optimization,
-            backend=backend,
-            width=stitch_width if stitch_width > 0 else None,
-        ),
+        stitcher=stitcher,
         ffmpeg_bin=ffmpeg_bin,
         video_codec=video_codec,
         cache_dir=cache_dir,
@@ -700,7 +707,7 @@ def cmd_export_clips(
         skip_existing=skip_existing,
         workers=workers,
         resolution_override=res_override,
-        remote_fetcher=DriveMediaFetcher.from_env(folder_override=drive_folder),
+        remote_fetcher=fetcher,
         cleanup_remote=not keep_remote_cache,
         dry_run=dry_run,
     )
@@ -716,6 +723,112 @@ def cmd_export_clips(
 
     console.print(f"  Manifest:   [cyan]{result.manifest_path}[/cyan]")
     console.print(f"  Storyboard: [cyan]{result.storyboard_path}[/cyan]")
+
+    if audit and not dry_run:
+        _run_post_export_audit(
+            plan_path=plan_path,
+            exports_dir=output_dir,
+            stitcher=stitcher,
+            ffmpeg_bin=ffmpeg_bin,
+            video_codec=video_codec,
+            cache_dir=cache_dir,
+            stitch_final=stitch,
+            resolution_override=res_override,
+            remote_fetcher=fetcher,
+            cleanup_remote=not keep_remote_cache,
+            workers=workers,
+        )
+
+
+def _run_post_export_audit(
+    plan_path: Path,
+    exports_dir: Path,
+    model: str = DEFAULT_DIRECTOR_MODEL,
+    thinking_level: str = DEFAULT_THINKING_LEVEL,
+    re_export: bool = True,
+    max_passes: int = 2,
+    stitcher=None,
+    ffmpeg_bin: str = "ffmpeg",
+    video_codec: str = "h264_videotoolbox",
+    cache_dir: Path | None = None,
+    stitch_final: bool = True,
+    resolution_override: tuple[int, int] | None = None,
+    remote_fetcher=None,
+    cleanup_remote: bool = True,
+    workers: int = 3,
+) -> None:
+    from video_director.director import audit_exported_plan
+    from video_director.exporter import export_editor_bundle
+    from video_director.preview import safe_slug
+    from video_director.stitcher import Insta360RsStitcher
+
+    any_changes = False
+    latest_plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    for pass_idx in range(1, max(1, max_passes) + 1):
+        before_plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+        updated_plan, changed = audit_exported_plan(
+            plan_path=plan_path,
+            exports_dir=exports_dir,
+            model=model,
+            thinking_level=thinking_level,
+        )
+        latest_plan = updated_plan
+        if not changed:
+            console.print(f"[bold green]Post-export audit pass {pass_idx} passed — all tiles clean.[/bold green]")
+            break
+
+        any_changes = True
+        console.print(
+            f"[bold cyan][Audit pass {pass_idx}/{max_passes}] Updated {len(changed)} scene(s) in {plan_path}: {changed}[/bold cyan]"
+        )
+        if len(updated_plan.scenes) != len(before_plan.scenes):
+            for old_clip in exports_dir.glob("[0-9][0-9]_*.mp4"):
+                old_clip.unlink(missing_ok=True)
+        else:
+            for idx in changed:
+                if 1 <= idx <= len(before_plan.scenes):
+                    (exports_dir / f"{idx:02d}_{safe_slug(before_plan.scenes[idx - 1].id)}.mp4").unlink(missing_ok=True)
+                if 1 <= idx <= len(updated_plan.scenes):
+                    (exports_dir / f"{idx:02d}_{safe_slug(updated_plan.scenes[idx - 1].id)}.mp4").unlink(
+                        missing_ok=True
+                    )
+
+        if not re_export:
+            return
+
+        # Re-export only the changed clips (stitch once at the very end once verified)
+        export_editor_bundle(
+            plan=updated_plan,
+            output_dir=exports_dir,
+            stitcher=stitcher or Insta360RsStitcher(),
+            ffmpeg_bin=ffmpeg_bin,
+            video_codec=video_codec,
+            cache_dir=cache_dir,
+            stitch_final=False,
+            skip_existing=True,
+            workers=workers,
+            resolution_override=resolution_override,
+            remote_fetcher=remote_fetcher,
+            cleanup_remote=cleanup_remote,
+        )
+
+    if any_changes and re_export and stitch_final:
+        result = export_editor_bundle(
+            plan=latest_plan,
+            output_dir=exports_dir,
+            stitcher=stitcher or Insta360RsStitcher(),
+            ffmpeg_bin=ffmpeg_bin,
+            video_codec=video_codec,
+            cache_dir=cache_dir,
+            stitch_final=True,
+            skip_existing=True,
+            workers=workers,
+            resolution_override=resolution_override,
+            remote_fetcher=remote_fetcher,
+            cleanup_remote=cleanup_remote,
+        )
+        if result.stitched_path:
+            console.print(f"[bold green]Re-exported & re-stitched: {result.stitched_path}[/bold green]")
 
 
 @app.command("audit-export")
@@ -742,40 +855,14 @@ def cmd_audit_export(
 ) -> None:
     """Visually QA horizon-leveled export_contact_sheet*.jpg, fix flagged scenes, and fast re-export from cache."""
     load_dotenv()
-    from video_director.director import audit_exported_plan
-    from video_director.exporter import export_editor_bundle
-    from video_director.preview import safe_slug
-    from video_director.stitcher import Insta360RsStitcher
-
-    updated_plan, changed = audit_exported_plan(
+    _run_post_export_audit(
         plan_path=plan_path,
         exports_dir=exports_dir,
         model=model,
         thinking_level=thinking_level,
+        re_export=re_export,
+        workers=workers,
     )
-    if not changed:
-        console.print("[bold green]Post-export audit passed — no framing fixes needed.[/bold green]")
-        return
-
-    console.print(f"[bold cyan]Updated {len(changed)} scene(s) in {plan_path}: {changed}[/bold cyan]")
-    for idx in changed:
-        if 1 <= idx <= len(updated_plan.scenes):
-            sc = updated_plan.scenes[idx - 1]
-            clip = exports_dir / f"{idx:02d}_{safe_slug(sc.id)}.mp4"
-            if clip.exists():
-                clip.unlink()
-
-    if re_export:
-        result = export_editor_bundle(
-            plan=updated_plan,
-            output_dir=exports_dir,
-            stitcher=Insta360RsStitcher(),
-            stitch_final=True,
-            skip_existing=True,
-            workers=workers,
-        )
-        if result.stitched_path:
-            console.print(f"[bold green]Re-exported & re-stitched: {result.stitched_path}[/bold green]")
 
 
 if __name__ == "__main__":

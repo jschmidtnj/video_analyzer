@@ -118,22 +118,15 @@ poetry run video-director export-clips runs/$PROJECT/edit_plan.json \
 
 ### Highest-Fidelity 1080p (default, native full-res + `optical-flow`)
 
+Automatically runs post-export visual QA on `export_contact_sheet*.jpg` by default (fixes any `flow-state` horizon-leveling pitch shifts and fast re-exports only flagged clips from `.stitch_cache`; pass `--no-audit` to skip):
+
 ```bash
 poetry run video-director export-clips runs/$PROJECT/edit_plan.json \
   -o runs/$PROJECT/exports/ \
   --stitch
 ```
 
-*(Optional: add `--resolution 1440p` or `--resolution 4k` for higher output resolution.)*
-
-### Post-Export Horizon & Framing Audit (`audit-export`)
-
-`export-clips` automatically renders `runs/$PROJECT/exports/export_contact_sheet_p*.jpg` from the actual horizon-leveled `.mp4` clips. Run `audit-export` to visually inspect them, fix any `flow-state` pitch/headroom shifts, and fast re-export only the changed clips from `.stitch_cache`:
-
-```bash
-poetry run video-director audit-export runs/$PROJECT/edit_plan.json \
-  --exports-dir runs/$PROJECT/exports/
-```
+*(Optional: add `--resolution 1440p` or `--resolution 4k` for higher output resolution, or run `poetry run video-director audit-export` standalone later to re-run post-export QA.)*
 
 Watch the final stitched movie:
 

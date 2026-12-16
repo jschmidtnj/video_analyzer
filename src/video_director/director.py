@@ -519,10 +519,10 @@ def run_refine_agent(
     current_json = plan_path.read_text(encoding="utf-8")
     target_out = output_plan_path or plan_path
     refine_prompt = (
-        f"Refine the existing `EditPlan` below according to this feedback and write the updated JSON to `{target_out}`.\n\n"
+        f"Read `.agents/skills/director/references/refine.md` and refine the existing `EditPlan` below according to "
+        f"this feedback, writing the updated JSON to `{target_out}`.\n\n"
         f"**Feedback:** {feedback}\n\n"
-        f"Keep scenes that already work well unchanged (so `--skip-existing` avoids re-exporting them), "
-        f"and inspect shortlisted clips from `{catalog_path}` if you need replacements.\n\n"
+        f"Full catalog (inspect shortlisted clips only): `{catalog_path}`\n\n"
         f"Current `EditPlan`:\n```json\n{current_json}\n```\n"
     )
     if runner == "cli":
@@ -580,15 +580,12 @@ def audit_exported_plan(
     add_dirs = [source_dir] if source_dir.exists() else []
 
     audit_prompt = (
-        f"Audit the actual horizon-leveled (`flow-state`) post-export contact sheet(s): {sheet_paths}.\n\n"
-        f"Every tile shows Start (left) -> End (right) of the real exported MP4 clip. "
-        f"Because `flow-state` levels pitch to true gravity, check EVERY tile for:\n"
-        f"1. **Chest-level or cropped faces** on handheld/selfie-stick human shots -> lift `pitch` (often to `+8°`..`+24°`) and widen `fov` up to `98°-100°` so full faces and headroom are comfortably in frame.\n"
-        f'2. **Underwater / overlook pitch inversion** (e.g. aimed up at water surface or sky instead of reef/fish below) -> lower `pitch` to `-15°`..`-35°` and set `"color_grade": "underwater"` on cyan/blue underwater shots.\n'
-        f"3. **Foreground obstructions or off-subject drift** -> adjust `yaw`/`pitch` keyframes.\n\n"
-        f"IMPORTANT: Keep `start` and `end` unchanged on flagged scenes whenever possible so `.stitch_cache` is reused "
-        f"(making re-export take ~5s/clip instead of re-stitching). Leave well-framed scenes completely untouched. "
-        f"Update `{plan_path}` directly with your fixes, or confirm all scenes look good."
+        f"Read `.agents/skills/director/references/export_audit.md` and audit the actual horizon-leveled "
+        f"(`flow-state`) post-export contact sheet(s): {sheet_paths}.\n\n"
+        f"- **EditPlan to update with `edit_file`:** `{plan_path}`\n"
+        f"- **Optional 360° compass peek:** "
+        f"`poetry run video-director peek-clip -o {exports_dir} {source_dir}/<file>@<sec> ...`\n\n"
+        f"Apply targeted fixes with `edit_file` for any defective Start/End tiles, or confirm all scenes look good."
     )
 
     cmd = build_agy_cli_command(

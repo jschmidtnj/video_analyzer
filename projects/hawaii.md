@@ -63,9 +63,8 @@ boundaries; pass `--no-preview-qa` to skip):
 ```bash
 poetry run video-director plan-edit data/hawaii_videos \
   --catalog runs/$PROJECT/catalog.json \
-  --duration 300 \
   --name $PROJECT \
-  --prompt "Create a cohesive, cinematic ~5-minute chronological Hawaii honeymoon highlight movie spanning every major day and chapter in the catalog from arrival through the end of the trip. Feature both of us equally across the movie (together as a couple and individually), balancing ~65% scenery/POV action with ~35% candid human moments." \
+  --prompt "Create a cohesive, cinematic 5–10 minute chronological Hawaii honeymoon highlight movie spanning every major day and chapter in the catalog from arrival through the end of the trip. Feature both of us equally across the movie (together as a couple and individually), balancing ~65% scenery/POV action with ~35% candid human moments." \
   -o runs/$PROJECT/edit_plan.json
 ```
 

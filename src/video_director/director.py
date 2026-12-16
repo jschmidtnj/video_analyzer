@@ -134,15 +134,18 @@ def build_director_prompt(
     catalog_path: Path,
     output_plan_path: Path,
     creative_prompt: str,
-    target_duration_sec: int,
-    aspect_ratio: AspectRatio,
-    project_name: str,
+    target_duration_sec: int | None = None,
+    aspect_ratio: AspectRatio = "16:9",
+    project_name: str = "video_recap",
     catalog_index_path: Path | None = None,
     schema_path: Path | None = None,
 ) -> str:
     """Build the task prompt passed to the Antigravity Director Agent."""
     resolved_schema = write_edit_plan_schema(schema_path or DEFAULT_EDIT_PLAN_SCHEMA_PATH)
     index_line = f"- **Compact catalog index:** `{catalog_index_path}`\n" if catalog_index_path is not None else ""
+    duration_line = (
+        f"- **Target total duration:** ~{target_duration_sec} seconds\n" if target_duration_sec is not None else ""
+    )
     return (
         f"Create an `EditPlan` JSON file at `{output_plan_path}`.\n\n"
         f"- **Project name:** {project_name}\n"
@@ -150,7 +153,7 @@ def build_director_prompt(
         f"- **Full catalog:** `{catalog_path}` (inspect shortlisted clips only — do not read end-to-end)\n"
         f"- **EditPlan JSON schema:** `{resolved_schema}` (read this file for exact field names and constraints)\n"
         f"- **Creative brief:** {creative_prompt}\n"
-        f"- **Target total duration:** ~{target_duration_sec} seconds\n"
+        f"{duration_line}"
         f"- **Aspect ratio:** {aspect_ratio}\n"
     )
 
@@ -303,7 +306,7 @@ async def run_director_agent_async(
     catalog_path: Path,
     output_plan_path: Path,
     creative_prompt: str,
-    target_duration_sec: int = 120,
+    target_duration_sec: int | None = None,
     aspect_ratio: AspectRatio = "16:9",
     project_name: str = "video_recap",
     catalog_index_path: Path | None = None,
@@ -447,7 +450,7 @@ def run_director_agent(
     catalog_path: Path,
     output_plan_path: Path,
     creative_prompt: str,
-    target_duration_sec: int = 120,
+    target_duration_sec: int | None = None,
     aspect_ratio: AspectRatio = "16:9",
     project_name: str = "video_recap",
     catalog_index_path: Path | None = None,

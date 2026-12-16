@@ -8,7 +8,7 @@ Set a project name once per run (change `hawaii_v5_5min` if starting a new cut):
 export PROJECT=hawaii_v5_5min
 ```
 
----
+______________________________________________________________________
 
 ## 1. Analyze Media (`analyze-media`)
 
@@ -24,7 +24,7 @@ To force re-analysis of all clips (preserves any existing `export_hints`):
 poetry run analyze-media data/hawaii_videos --batch --overwrite --workers 4
 ```
 
----
+______________________________________________________________________
 
 ## 2. Build the 2-Tier Catalog (`build-catalog`)
 
@@ -35,7 +35,7 @@ poetry run video-director build-catalog data/hawaii_videos \
   -o runs/$PROJECT/catalog.json
 ```
 
----
+______________________________________________________________________
 
 ## 3. Plan the Edit (`video-director`)
 
@@ -78,7 +78,7 @@ poetry run video-director validate-plan runs/$PROJECT/edit_plan.json \
   --catalog runs/$PROJECT/catalog.json
 ```
 
----
+______________________________________________________________________
 
 ## 4. Render 480p Rough Cut & Contact Sheets (`preview-edit`)
 
@@ -98,7 +98,7 @@ open runs/$PROJECT/previews/rough_cut.mp4
 
 *(Note: raw `.lrv` previews do not have gyro horizon leveling; the final export automatically levels the horizon via `flow-state` stabilization.)*
 
----
+______________________________________________________________________
 
 ## 5. Export Final Cut & Stitched Movie (`export-clips`)
 
@@ -134,7 +134,7 @@ Watch the final stitched movie:
 open runs/$PROJECT/exports/${PROJECT}_stitched.mp4
 ```
 
----
+______________________________________________________________________
 
 ## 6. Reclaim Disk Space (Optional)
 

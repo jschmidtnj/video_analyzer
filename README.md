@@ -28,6 +28,7 @@ poetry run analyze-media <media_dir>
 ```
 
 Useful flags:
+
 - `--batch` — use the Gemini Batch API (**50% off** input & output tokens; saves a resumable checkpoint to `.batch_state/`)
 - `--workers 3` — parallel worker threads for local prep in `--batch` mode (default: `3`)
 - `--resume-batch .batch_state/<job>.json` — resume polling & writing outputs for an interrupted `--batch` job without re-submitting

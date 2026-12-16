@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import shutil
@@ -178,9 +179,13 @@ def _export_animated_photo_clip(
                     )
                 else:
                     out_bgr = render_ken_burns_frame(src_bgr, width, height, scene.ken_burns or "zoom_in", frac)
-                proc.stdin.write(out_bgr.tobytes())
+                try:
+                    proc.stdin.write(out_bgr.tobytes())
+                except BrokenPipeError:
+                    break
         finally:
-            proc.stdin.close()
+            with contextlib.suppress(BrokenPipeError):
+                proc.stdin.close()
         err = (proc.stderr.read() or b"").decode("utf-8", errors="replace") if proc.stderr else ""
         return proc.wait(), cmd, err
 
@@ -309,9 +314,14 @@ def _export_animated_360_clip(
                     if abs(roll_deg) > 1e-3:
                         M = cv2.getRotationMatrix2D((width * 0.5, height * 0.5), -roll_deg, 1.0)
                         out_bgr = cv2.warpAffine(out_bgr, M, (width, height), borderMode=cv2.BORDER_REFLECT)
-                    proc.stdin.write(out_bgr.tobytes())
+                    try:
+                        proc.stdin.write(out_bgr.tobytes())
+                    except BrokenPipeError:
+                        # FFmpeg with `-shortest` may close stdin cleanly once the shorter audio track ends.
+                        break
         finally:
-            proc.stdin.close()
+            with contextlib.suppress(BrokenPipeError):
+                proc.stdin.close()
         stderr_out = (proc.stderr.read() or b"").decode("utf-8", errors="replace") if proc.stderr else ""
         return proc.wait(), cmd, stderr_out
 

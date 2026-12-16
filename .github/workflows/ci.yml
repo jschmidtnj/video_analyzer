@@ -38,5 +38,8 @@ jobs:
       - name: Check formatting with Ruff
         run: poetry run ruff format --check src tests
 
+      - name: Check Markdown formatting with mdformat
+        run: poetry run mdformat --check README.md AGENTS.md .agents projects
+
       - name: Run unit tests
         run: poetry run pytest -q

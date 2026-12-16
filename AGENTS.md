@@ -57,5 +57,6 @@ Before completing any code change, run the exact checks enforced by `.github/wor
 ```bash
 poetry run ruff check src tests
 poetry run ruff format --check src tests
+poetry run mdformat --check README.md AGENTS.md .agents projects
 poetry run pytest -q
 ```

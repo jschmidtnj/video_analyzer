@@ -1,6 +1,7 @@
 # Cinematography & Editorial Guide
 
 ## 1. Editorial & Visual Standards (All Media)
+
 - **Favor fewer, stronger scenes:** Cut mundane filler (plain walls, pavement, parked vehicles, awkward walking transitions, or anyone's back/backpack filling the frame) and keep enclosed vehicle interiors rare.
 - **Preserve unique highlights in tough lighting:** Never drop a rare or memorable chapter/activity just because it is misty, moody, or low-light—find the clearest timestamp (and angle for 360°) where the subject is visible, and trim tightly around it.
 - **Alternate perspective:** Don't stack more than two close/selfie human shots back-to-back; interleave wide vistas, environmental context, and POV/action, and feature all main subjects evenly.
@@ -9,6 +10,7 @@
 - **Vary rhythm & motion:** Open and close on open, visually memorable shots. Let hero moments breathe and keep connecting beats brisk. Use locked frames or gentle push-ins for close-up dialogue, smooth pans for vistas/action, wider framing on handheld or multi-person shots so faces stay comfortably inside the frame with generous headroom (reserving tighter framing for distant scenery, while avoiding extreme wide-angle distortion), and `ken_burns` / gentle motion on stills.
 
 ## 2. When Working with 360° Media (`video_360` / `photo_360`)
+
 - **Dual-lens seam (`yaw = ±90°`):** Prefer framing close subjects near `0°` or `±180°` rather than parking a face directly on `±90°`.
 - **`.lrv` previews vs. `flow-state` export:** Raw `.lrv` previews are not gyro-leveled, whereas final export levels `pitch=0°` to true gravity. For handheld human shots, use neutral-to-positive pitch so heads aren't cropped after leveling; for underwater or elevated overlook shots where the subject is below the camera, use negative pitch (and set `"color_grade": "underwater"` on blue/cyan underwater clips).
-- **`key_objects` anchor people, not opposite-hemisphere scenery:** Coordinates in `*_analysis.json` usually track people near the camera rather than what they are looking at, and a 360° shooter rarely aims the physical lens at what they're describing. When people react to, film, or narrate something in `transcript`, use `video-director peek-clip` (at Start and End if the camera rotates) to match what's on screen to what they're seeing or saying in order—via a reveal pan, wider framing, or a paired shot—instead of guessing or assuming the physical lens points there.
+- **`key_objects` anchor people, not opposite-hemisphere scenery:** Coordinates in `*_analysis.json` usually track people near the camera rather than what they are looking at, and a 360° shooter sometimes, but not always, aims the physical lens at what they're describing. When people react to, film, or narrate something in `transcript`, use `video-director peek-clip` (at Start and End if the camera rotates) to match what's on screen to what they're seeing or saying in order—via a reveal pan, wider framing, or a paired shot—instead of guessing or assuming the physical lens points there.

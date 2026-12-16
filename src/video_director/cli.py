@@ -781,17 +781,17 @@ def _run_post_export_audit(
         console.print(
             f"[bold cyan][Audit pass {pass_idx}/{max_passes}] Updated {len(changed)} scene(s) in {plan_path}: {changed}[/bold cyan]"
         )
-        if len(updated_plan.scenes) != len(before_plan.scenes):
-            for old_clip in exports_dir.glob("[0-9][0-9]_*.mp4"):
-                old_clip.unlink(missing_ok=True)
-        else:
-            for idx in changed:
-                if 1 <= idx <= len(before_plan.scenes):
-                    (exports_dir / f"{idx:02d}_{safe_slug(before_plan.scenes[idx - 1].id)}.mp4").unlink(missing_ok=True)
-                if 1 <= idx <= len(updated_plan.scenes):
-                    (exports_dir / f"{idx:02d}_{safe_slug(updated_plan.scenes[idx - 1].id)}.mp4").unlink(
-                        missing_ok=True
-                    )
+        # Remove only clips whose index/content changed or whose index no longer exists
+        max_len = max(len(before_plan.scenes), len(updated_plan.scenes))
+        for idx in range(1, max_len + 1):
+            old_sc = before_plan.scenes[idx - 1] if idx <= len(before_plan.scenes) else None
+            new_sc = updated_plan.scenes[idx - 1] if idx <= len(updated_plan.scenes) else None
+            if old_sc is not None and new_sc is not None and old_sc.model_dump() == new_sc.model_dump():
+                continue
+            if old_sc is not None:
+                (exports_dir / f"{idx:02d}_{safe_slug(old_sc.id)}.mp4").unlink(missing_ok=True)
+            if new_sc is not None:
+                (exports_dir / f"{idx:02d}_{safe_slug(new_sc.id)}.mp4").unlink(missing_ok=True)
 
         if not re_export:
             return

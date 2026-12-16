@@ -32,6 +32,9 @@ video-director = "video_director.cli:app"
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.3.0"
 ruff = "^0.17.7"
+mdformat = "^1.0.0"
+mdformat-gfm = "^1.0.0"
+mdformat-frontmatter = "^2.2.0"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

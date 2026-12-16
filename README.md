@@ -1,10 +1,19 @@
 # Video Analyzer (360° + Flat Video & Photo)
 
-Hybrid objective media analyzer that outputs **one structured JSON file per clip** for a downstream Director Agent.
+Hybrid objective media analyzer that outputs **one structured JSON file per
+clip** for a downstream Director Agent.
 
-- **360° Video** (`.lrv` / `.insv`): Auto-pairs `.lrv` proxies with `.insv` originals, dewarps dual-fisheye frames into 4 flat 100° views (`FRONT 0°`, `RIGHT +90°`, `BACK 180°`, `LEFT -90°`), runs local YOLO + `faster-whisper` + motion/sharpness, and describes each segment with **`gemini-4-hydrogen`** using spherical coordinates (`yaw_deg`, `pitch_deg`, `angular_width_deg`, `angular_height_deg`).
-- **360° Photos** (`.insp`): Dewarps to 4 flat views and outputs spherical object coordinates + objective scene description.
-- **Flat Video & Photos** (`.mp4`, `.mov`, `.jpg`, `.png`, `.heic`, etc.): Outputs normalized 2D bounding boxes (`x_min`, `y_min`, `x_max`, `y_max`) + objective scene descriptions.
+- **360° Video** (`.lrv` / `.insv`): Auto-pairs `.lrv` proxies with `.insv`
+  originals, dewarps dual-fisheye frames into 4 flat 100° views (`FRONT 0°`,
+  `RIGHT +90°`, `BACK 180°`, `LEFT -90°`), runs local YOLO + `faster-whisper` +
+  motion/sharpness, and describes each segment with **`gemini-4-hydrogen`**
+  using spherical coordinates (`yaw_deg`, `pitch_deg`, `angular_width_deg`,
+  `angular_height_deg`).
+- **360° Photos** (`.insp`): Dewarps to 4 flat views and outputs spherical
+  object coordinates + objective scene description.
+- **Flat Video & Photos** (`.mp4`, `.mov`, `.jpg`, `.png`, `.heic`, etc.):
+  Outputs normalized 2D bounding boxes (`x_min`, `y_min`, `x_max`, `y_max`) +
+  objective scene descriptions.
 
 ## Setup
 
@@ -21,7 +30,8 @@ GEMINI_API_KEY=your_key_here
 
 ## Usage
 
-Analyze a single clip or an entire folder (writes `<filename>_analysis.json` next to each input file by default, and skips already-analyzed files):
+Analyze a single clip or an entire folder (writes `<filename>_analysis.json`
+next to each input file by default, and skips already-analyzed files):
 
 ```bash
 poetry run analyze-media <media_dir>
@@ -29,24 +39,37 @@ poetry run analyze-media <media_dir>
 
 Useful flags:
 
-- `--batch` — use the Gemini Batch API (**50% off** input & output tokens; saves a resumable checkpoint to `.batch_state/`)
-- `--workers 3` — parallel worker threads for local prep in `--batch` mode (default: `3`)
-- `--resume-batch .batch_state/<job>.json` — resume polling & writing outputs for an interrupted `--batch` job without re-submitting
-- `--thinking-level LOW` — Gemini thinking level (`LOW` default for Hydrogen; `MINIMAL` supported on Flash models)
-- `--media-resolution MEDIUM` — Gemini vision resolution (`LOW`, `MEDIUM` default, `HIGH`)
-- `--output-dir output` — write JSON files to a separate directory instead of alongside input files
-- `--skip 10 --limit 10` — run in smaller batches (skip first N items, process at most M)
+- `--batch` — use the Gemini Batch API (**50% off** input & output tokens; saves
+  a resumable checkpoint to `.batch_state/`)
+- `--workers 3` — parallel worker threads for local prep in `--batch` mode
+  (default: `3`)
+- `--resume-batch .batch_state/<job>.json` — resume polling & writing outputs
+  for an interrupted `--batch` job without re-submitting
+- `--thinking-level LOW` — Gemini thinking level (`LOW` default for Hydrogen;
+  `MINIMAL` supported on Flash models)
+- `--media-resolution MEDIUM` — Gemini vision resolution (`LOW`, `MEDIUM`
+  default, `HIGH`)
+- `--output-dir output` — write JSON files to a separate directory instead of
+  alongside input files
+- `--skip 10 --limit 10` — run in smaller batches (skip first N items, process
+  at most M)
 - `--segment-sec 2.0` — base segment window in seconds (default: `2.0`)
-- `--max-segment-sec 24.0` — max duration of a merged steady segment (default: `24.0`)
-- `--merge-similarity 0.72` — visual similarity threshold `[0..1]` for merging adjacent segments (`1.0` disables merging)
+- `--max-segment-sec 24.0` — max duration of a merged steady segment (default:
+  `24.0`)
+- `--merge-similarity 0.72` — visual similarity threshold `[0..1]` for merging
+  adjacent segments (`1.0` disables merging)
 - `--sample-fps 1.0` — frame sampling rate for YOLO & motion metrics
-- `--save-debug-sheets debug_sheets` — save dewarped 2×2 contact sheets to verify projection
+- `--save-debug-sheets debug_sheets` — save dewarped 2×2 contact sheets to
+  verify projection
 - `--skip-vlm` — run local YOLO + Whisper only (zero API cost)
 - `--overwrite` — re-analyze files that already have an `_analysis.json`
 
 ## Output Format (Example)
 
-360° videos use spherical coordinates (`yaw` in `[-180, 180]`, `pitch` in `[-90, 90]`, angular `w`/`h` in degrees) grouped by time span under `positions`. Flat videos use normalized 2D `bbox: [x_min, y_min, x_max, y_max]`. Still photos omit `segments` and place coordinates directly on each object.
+360° videos use spherical coordinates (`yaw` in `[-180, 180]`, `pitch` in
+`[-90, 90]`, angular `w`/`h` in degrees) grouped by time span under `positions`.
+Flat videos use normalized 2D `bbox: [x_min, y_min, x_max, y_max]`. Still photos
+omit `segments` and place coordinates directly on each object.
 
 ```json
 {
@@ -84,11 +107,18 @@ Useful flags:
 
 ## Video Director & Editor Export (`video-director`)
 
-Downstream of `analyze-media`, the `video_director` package plans cuts using Antigravity (`agy` CLI or `google-antigravity` Python SDK), previews `.lrv` proxy framing, and exports stabilized 16:9 / 9:16 / 1:1 `.mp4` clips + editor export data (`manifest.json`, `storyboard.md`) + an optional FFmpeg-stitched video.
+Downstream of `analyze-media`, the `video_director` package plans cuts using
+Antigravity (`agy` CLI or `google-antigravity` Python SDK), previews `.lrv`
+proxy framing, and exports stabilized 16:9 / 9:16 / 1:1 `.mp4` clips + editor
+export data (`manifest.json`, `storyboard.md`) + an optional FFmpeg-stitched
+video.
 
 ### Export Prerequisites
 
-Install `ffmpeg`, Rust, and `insta360-rs` with GPU acceleration (using the `x4-air-stabilization` branch for Insta360 X4 Air FlowState support until [OpenSpeleo/insta360-rs#48](https://github.com/OpenSpeleo/insta360-rs/pull/48) is merged):
+Install `ffmpeg`, Rust, and `insta360-rs` with GPU acceleration (using the
+`x4-air-stabilization` branch for Insta360 X4 Air FlowState support until
+[OpenSpeleo/insta360-rs#48](https://github.com/OpenSpeleo/insta360-rs/pull/48)
+is merged):
 
 ```bash
 brew install ffmpeg rust
@@ -129,7 +159,9 @@ poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<pr
 poetry run video-director chat <media_dir> --name <project>
 ```
 
-The export folder contains numbered `.mp4` clips, `manifest.json`, `storyboard.md` (editor export data), and (with `--stitch`) `<project>_stitched.mp4`.
+The export folder contains numbered `.mp4` clips, `manifest.json`,
+`storyboard.md` (editor export data), and (with `--stitch`)
+`<project>_stitched.mp4`.
 
 ## Development & CI
 

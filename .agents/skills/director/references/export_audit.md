@@ -29,12 +29,11 @@ both Start on the left and End on the right):
    restore contrast/saturation, or `"color_grade": "backlit"` for extreme
    backlit / direct-sun high-contrast scenes (stronger highlight recovery +
    shadow lift + vibrance).
-5. **Visible dual-lens seam (`yaw = ±90°`)**: if a blurred band or vertical step
-   cuts across a face or crisp horizontal line (horizon, skyline, roof edge),
-   shift `yaw` slightly toward `0°` or `±180°` to move `±90°` out of the frame.
-6. **Visible dual-lens seam (`yaw = ±90°`)**: if a blurred band or vertical step
-   cuts across a face or crisp horizontal line (horizon, skyline, roof edge),
-   shift `yaw` slightly toward `0°` or `±180°` to move `±90°` out of the frame.
+5. **Visible dual-lens seam (`yaw = ±90°`)**: if a blurred band, smudge, or
+   vertical step cuts across a face, subject, or crisp horizontal line (horizon,
+   skyline, roof edge), shift `yaw` toward `0°` or `±180°` or tighten `fov` to
+   move `±90°` off the frame edge—or shorten any hold on `±90°` so the camera
+   pans briskly past it.
 
 ## Execution Rules
 

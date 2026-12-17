@@ -29,18 +29,21 @@
   frame with generous headroom (reserving tighter framing for distant scenery,
   while avoiding extreme wide-angle distortion), and `ken_burns` / gentle motion
   on stills.
+- **Color grading:** Set `"color_grade"` only when needed—`"underwater"` for
+  blue/cyan underwater footage, `"bright_outdoor"` for washed-out sunny skies,
+  or `"backlit"` for extreme backlit / direct-sun high-contrast scenes.
 
 ## 2. When Working with 360° Media (`video_360` / `photo_360`)
 
 - **Dual-lens seam (`yaw = ±90°`):** Prefer framing close subjects and crisp
   horizontal lines (horizons, skylines, architectural edges) near `0°` or
-  `±180°` rather than placing them directly across `±90°`.
+  `±180°` rather than parking or holding a shot directly across `±90°`. If a
+  subject sits on `±90°`, pan briskly past it or pick another angle/clip.
 - **`.lrv` previews vs. `flow-state` export:** Raw `.lrv` previews are not
   gyro-leveled, whereas final export levels `pitch=0°` to true gravity. For
   handheld human shots, use neutral-to-positive pitch so heads aren't cropped
   after leveling; for underwater or elevated overlook shots where the subject is
-  below the camera, use negative pitch (and set `"color_grade": "underwater"` on
-  blue/cyan underwater clips).
+  below the camera, use negative pitch.
 - **`key_objects` anchor people, not opposite-hemisphere scenery:** Coordinates
   in `*_analysis.json` usually track people near the camera rather than what
   they are looking at, and a 360° shooter sometimes, but not always, aims the

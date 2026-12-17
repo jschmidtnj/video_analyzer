@@ -861,12 +861,15 @@ def cmd_audit_export(
 ) -> None:
     """Visually QA horizon-leveled export_contact_sheet*.jpg, fix flagged scenes, and fast re-export from cache."""
     load_dotenv()
+    from video_director.remote import DriveMediaFetcher
+
     _run_post_export_audit(
         plan_path=plan_path,
         exports_dir=exports_dir,
         model=model,
         thinking_level=thinking_level,
         re_export=re_export,
+        remote_fetcher=DriveMediaFetcher.from_env(),
         workers=workers,
     )
 

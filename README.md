@@ -133,6 +133,7 @@ Keep each project's artifacts under `runs/<project>/` (gitignored):
 
 ```bash
 # 1. Compile all *_analysis.json files into a compact 2-tier catalog (catalog.json + catalog_index.json)
+#    Automatically excludes any filenames/stems/globs listed in <media_dir>/denylist.txt (or --denylist <file>)
 poetry run video-director build-catalog <media_dir> -o runs/<project>/catalog.json
 
 # (Optional) Search or inspect shortlisted clips directly

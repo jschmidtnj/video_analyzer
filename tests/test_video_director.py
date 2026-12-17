@@ -1178,3 +1178,19 @@ def test_agy_cli_autonomous_single_session_and_fallback_preview(tmp_path: Path, 
     assert len(calls) == 1
     assert "peek-clip" not in calls[0][0]
     assert len(fallback_renders) == 0
+
+
+def test_build_catalog_respects_denylist(tmp_path: Path) -> None:
+    from video_director.catalog import build_catalog
+
+    for fname in ("VID_keep.insv", "VID_skip_exact.insv", "VID_skip_stem.insv", "VID_skip_glob_99.insv"):
+        payload = {"file": fname, "type": "video_360", "duration": 10.0, "summary": fname, "segments": []}
+        (tmp_path / f"{Path(fname).stem}_analysis.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    (tmp_path / "denylist.txt").write_text(
+        "# Oversized or unwanted clips\nVID_skip_exact.insv\nVID_skip_stem  # inline comment\n*_glob_*.insv\n",
+        encoding="utf-8",
+    )
+
+    cat = build_catalog(tmp_path)
+    assert [e.file for e in cat.entries] == ["VID_keep.insv"]

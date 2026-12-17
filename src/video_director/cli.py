@@ -45,9 +45,16 @@ def cmd_build_catalog(
         help="Optional compact index JSON path (defaults to '<output_stem>_index.json').",
     ),
     max_objects: int = typer.Option(4, "--max-objects", min=1, help="Max object hints per segment."),
+    denylist: Path | None = typer.Option(
+        None,
+        "--denylist",
+        exists=True,
+        dir_okay=False,
+        help="Optional newline-delimited file of clip filenames/stems/globs to exclude (defaults to <media_dir>/denylist.txt).",
+    ),
 ) -> None:
     """Compile all *_analysis.json files into catalog.json + compact catalog_index.json."""
-    catalog = build_catalog(media_dir, max_objects_per_segment=max_objects)
+    catalog = build_catalog(media_dir, max_objects_per_segment=max_objects, denylist_path=denylist)
     index = build_catalog_index(catalog)
     idx_path = index_output or output.with_name(f"{output.stem}_index.json")
 

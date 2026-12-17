@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 from pathlib import Path
 from typing import Any
@@ -226,13 +227,46 @@ def _summarize_object(obj: dict[str, Any]) -> CatalogObjectHint:
     )
 
 
-def build_catalog(media_dir: Path, max_objects_per_segment: int = 4) -> MediaCatalog:
+DEFAULT_DENYLIST_NAMES: tuple[str, ...] = ("denylist.txt", ".directorignore")
+
+
+def load_denylist(media_dir: Path, denylist_path: Path | None = None) -> list[str]:
+    """Load clip filename/stem/glob exclusion patterns from *denylist_path* or *media_dir*/denylist.txt."""
+    candidates = [denylist_path] if denylist_path is not None else [media_dir / n for n in DEFAULT_DENYLIST_NAMES]
+    patterns: list[str] = []
+    for path in candidates:
+        if path is None or not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if clean:
+                patterns.append(clean)
+    return patterns
+
+
+def is_denylisted(filename: str, patterns: list[str]) -> bool:
+    """Return True if *filename* (or its stem) matches any pattern in *patterns*."""
+    stem = Path(filename).stem
+    for pat in patterns:
+        if filename == pat or stem == pat or fnmatch.fnmatch(filename, pat) or fnmatch.fnmatch(stem, pat):
+            return True
+    return False
+
+
+def build_catalog(
+    media_dir: Path,
+    max_objects_per_segment: int = 4,
+    denylist_path: Path | None = None,
+) -> MediaCatalog:
     """Scan *media_dir* for *_analysis.json files and compile a compact MediaCatalog."""
     json_files = sorted(media_dir.glob("*_analysis.json"))
+    deny_patterns = load_denylist(media_dir, denylist_path=denylist_path)
     entries: list[CatalogEntry] = []
 
     for jf in json_files:
         raw: dict[str, Any] = json.loads(jf.read_text(encoding="utf-8"))
+        if deny_patterns and is_denylisted(raw["file"], deny_patterns):
+            continue
 
         segments: list[CatalogSegment] = []
         for seg in raw.get("segments") or []:

@@ -27,7 +27,7 @@ class Insta360RsStitcher:
     binary: str = "insta360-rs"
     stabilization: str = "flow-state"
     rolling_shutter: str = "auto"
-    stitching_optimization: str = "optical-flow"
+    stitching_optimization: str = "ai"
     backend: str = "auto"
     audio: str = "copy"
     width: int | None = None
@@ -48,9 +48,11 @@ class Insta360RsStitcher:
         binary_path: str | None = None,
         stabilization: str | None = None,
         rolling_shutter: str | None = None,
+        stitching_optimization: str | None = None,
     ) -> list[str]:
         stab = stabilization if stabilization is not None else self.stabilization
         rs = rolling_shutter if rolling_shutter is not None else ("off" if stab == "off" else self.rolling_shutter)
+        seam = stitching_optimization if stitching_optimization is not None else self.stitching_optimization
         cmd = [
             binary_path or self.binary,
             "export-video",
@@ -63,7 +65,7 @@ class Insta360RsStitcher:
             "--rolling-shutter",
             rs,
             "--stitching-optimization",
-            self.stitching_optimization,
+            seam,
         ]
         if self.width is not None:
             cmd.extend(["--width", str(self.width)])
@@ -117,6 +119,20 @@ class Insta360RsStitcher:
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             err_text = (proc.stderr or "") + "\n" + (proc.stdout or "")
+            if self.stitching_optimization == "ai" and "ai-stitching" in err_text:
+                Path(f"{cached}.insta360-rs-part").unlink(missing_ok=True)
+                cmd = self.build_command(
+                    source_insv,
+                    cached,
+                    start=start,
+                    duration=duration,
+                    binary_path=resolved or self.binary,
+                    stitching_optimization="optical-flow",
+                )
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                if proc.returncode == 0:
+                    return cached, cmd, False
+                err_text = (proc.stderr or "") + "\n" + (proc.stdout or "")
             if self.stabilization != "off" and (
                 "no qualified raw IMU profile" in err_text
                 or "cannot initialize gravity" in err_text

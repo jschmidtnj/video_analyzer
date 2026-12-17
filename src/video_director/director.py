@@ -586,8 +586,8 @@ def audit_exported_plan(
         f"Read `.agents/skills/director/references/export_audit.md` and audit the actual horizon-leveled "
         f"(`flow-state`) post-export contact sheet(s): {sheet_paths}.\n\n"
         f"- **EditPlan to update with `edit_file`:** `{plan_path}`\n"
-        f"- **Optional 360° compass peek:** "
-        f"`poetry run video-director peek-clip -o {exports_dir} {source_dir}/<file>@<sec> ...`\n\n"
+        f"- **Cached `flow-state` equirectangulars (use these, NOT raw `.insv`/`.lrv`, if you need `peek-clip`):** "
+        f"`{exports_dir / '.stitch_cache'}`\n\n"
         f"Apply targeted fixes with `edit_file` for any defective Start/End tiles, or confirm all scenes look good."
     )
 

@@ -115,15 +115,16 @@ video.
 
 ### Export Prerequisites
 
-Install `ffmpeg`, Rust, and `insta360-rs` with GPU acceleration (using the
-`x4-air-stabilization` branch for Insta360 X4 Air FlowState support until
+Install `ffmpeg`, `cmake`, Rust, and `insta360-rs` with GPU acceleration and AI
+stitching (using the `x4-air-stabilization` branch for Insta360 X4 Air FlowState
+support until
 [OpenSpeleo/insta360-rs#48](https://github.com/OpenSpeleo/insta360-rs/pull/48)
 is merged):
 
 ```bash
-brew install ffmpeg rust
+brew install ffmpeg cmake rust
 cargo install --git https://github.com/jschmidtnj/insta360-rs \
-  --branch x4-air-stabilization --features cli,gpu --force
+  --branch x4-air-stabilization --features cli,gpu,ai-stitching --force
 ```
 
 ### Workflow (Export Last)
@@ -151,7 +152,7 @@ poetry run video-director preview-edit runs/<project>/edit_plan.json -o runs/<pr
 poetry run video-director refine-edit runs/<project>/edit_plan.json \
   --catalog runs/<project>/catalog.json --feedback "Tighten pacing on chapter 2"
 
-# 4. Final GPU-accelerated export (flow-state + optical-flow + FFmpeg v360 + VideoToolbox)
+# 4. Final GPU-accelerated export (flow-state + ai seam + FFmpeg v360 + VideoToolbox)
 # Defaults to 1080p highest quality; supports --resolution 720p|1080p|1440p|4k and --stitch
 poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
 

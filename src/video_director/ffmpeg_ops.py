@@ -14,6 +14,10 @@ from video_director.schemas import CameraKeyframe, PlannedScene
 UNDERWATER_COLOR_FILTER = (
     "colorbalance=rs=0.14:gs=-0.03:bs=-0.10:rm=0.10:gm=-0.02:bm=-0.08,eq=contrast=1.06:saturation=1.10"
 )
+BRIGHT_OUTDOOR_COLOR_FILTER = "curves=master='0/0 0.25/0.24 0.5/0.48 0.78/0.70 1/0.94',eq=contrast=1.04:saturation=1.08"
+BACKLIT_COLOR_FILTER = (
+    "curves=master='0/0 0.15/0.19 0.45/0.44 0.70/0.58 0.88/0.71 1/0.88',vibrance=intensity=0.28,eq=saturation=1.10"
+)
 
 
 def encode_args(video_codec: str, resolution: tuple[int, int] = (1920, 1080)) -> list[str]:
@@ -65,6 +69,10 @@ def color_grade_filter(scene: PlannedScene) -> str | None:
     """Return optional FFmpeg color-grade filter string for *scene*."""
     if scene.color_grade == "underwater":
         return UNDERWATER_COLOR_FILTER
+    if scene.color_grade == "bright_outdoor":
+        return BRIGHT_OUTDOOR_COLOR_FILTER
+    if scene.color_grade == "backlit":
+        return BACKLIT_COLOR_FILTER
     return None
 
 

@@ -275,7 +275,7 @@ def _parse_chat_export_args(raw_args: str, aspect_ratio: str) -> tuple[str, int 
             raise ValueError(f"Unknown export option '{tok}'. Use: /export [fast|high] [720p|1080p|1440p|4k]")
 
     if fidelity == "high":
-        return "optical-flow", None, res_override
+        return "ai", None, res_override
     return "dynamic", 5760, res_override
 
 
@@ -340,7 +340,7 @@ def cmd_chat(
             "  [cyan]/preview[/cyan]                   Render contact sheets + fast 480p rough_cut.mp4\n"
             "  [cyan]/scenes[/cyan]                    Show the current edit plan scene table\n"
             "  [cyan]/export fast [res][/cyan]         Export & stitch (5760 + dynamic seam; res: 720p|1080p|1440p|4k)\n"
-            "  [cyan]/export high [res][/cyan]         Export & stitch full fidelity (native 8K + optical-flow)\n"
+            "  [cyan]/export high [res][/cyan]         Export & stitch full fidelity (native 8K + ai seam)\n"
             "  [cyan]/help[/cyan]                      Show this command list\n"
             "  [cyan]/quit[/cyan]                      Exit interactive Director session\n"
         )
@@ -625,9 +625,9 @@ def cmd_export_clips(
         help="insta360-rs stitch backend (auto, gpu, cpu).",
     ),
     stitching_optimization: str = typer.Option(
-        "optical-flow",
+        "ai",
         "--stitching-optimization",
-        help="insta360-rs seam optimization (optical-flow = highest quality, dynamic, ai, off).",
+        help="insta360-rs seam optimization (ai = fastest & highest quality, optical-flow, dynamic, off).",
     ),
     video_codec: str = typer.Option(
         "h264_videotoolbox",

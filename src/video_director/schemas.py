@@ -79,9 +79,14 @@ class PlannedScene(BaseModel):
     caption: str | None = Field(None, description="Optional subtitle/caption text.")
     narration: str | None = Field(None, description="Optional voiceover script for this scene.")
     transition: Literal["cut", "crossfade", "fade_black"] = "cut"
-    color_grade: Literal["none", "underwater"] | None = Field(
+    color_grade: Literal["none", "underwater", "bright_outdoor", "backlit"] | None = Field(
         None,
-        description="Optional subtle color grade preset ('underwater' restores warm reef tones on cyan/blue underwater footage).",
+        description=(
+            "Optional subtle color grade preset ('underwater' restores warm reef tones on cyan/blue "
+            "underwater footage; 'bright_outdoor' gently rolls off harsh highlights on overexposed sunny skies; "
+            "'backlit' applies stronger highlight recovery, shadow lift, and vibrance for extreme backlit or "
+            "direct-sun high-contrast scenes)."
+        ),
     )
     photos: list[ScenePhoto] = Field(
         default_factory=list,

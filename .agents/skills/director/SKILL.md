@@ -79,8 +79,8 @@ Plan, preview, refine, and export a video edit from analyzed media
    - Writes numbered `.mp4` clips, `manifest.json`, `storyboard.md`,
      `export_contact_sheet*.jpg` (for post-stabilization framing audit), and
      `<project>_stitched.mp4`.
-   - Defaults to highest quality (`flow-state`, `optical-flow`, native full-res,
-     `1080p`; override with `--resolution 720p|1080p|1440p|4k`).
+   - Defaults to highest quality (`flow-state`, `ai` seam optimization, native
+     full-res, `1080p`; override with `--resolution 720p|1080p|1440p|4k`).
    - For faster exports, pass
      `--stitch-width 5760 --stitching-optimization dynamic`. Verify
      `<project>_stitched.mp4` with `ffprobe` and run post-export visual QA on

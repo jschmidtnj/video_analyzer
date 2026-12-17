@@ -68,8 +68,8 @@ This repository has two cleanly separated Python packages managed with
   - Fast high-quality export:
     `--stitch-width 5760 --stitching-optimization dynamic`.
   - Default highest-fidelity export: native full-res (`--stitch-width 0`),
-    `--stitching-optimization optical-flow`, `flow-state`, `1080p` (override
-    with `--resolution 720p|1080p|1440p|4k`).
+    `--stitching-optimization ai`, `flow-state`, `1080p` (override with
+    `--resolution 720p|1080p|1440p|4k`).
 - **Director runner:** Defaults to `--runner cli` (`agy` CLI on user
   subscription) with `gemini-4-neon` and `medium` thinking effort.
   `--runner sdk` uses `google-antigravity` with `GEMINI_API_KEY`.

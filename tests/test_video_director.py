@@ -582,7 +582,7 @@ def test_v360_explicit_vfov_and_high_quality_defaults(tmp_path: Path) -> None:
     # Highest-quality export defaults (flow-state keeps yaw aligned 1:1 with .lrv previews)
     st = Insta360RsStitcher()
     assert st.stabilization == "flow-state"
-    assert st.stitching_optimization == "optical-flow"
+    assert st.stitching_optimization == "ai"
     assert st.width is None
 
     # Export hints stabilization=off automatically enables FFmpeg deshake
@@ -710,8 +710,8 @@ def test_chat_command_help_and_export_parser(tmp_path: Path) -> None:
     assert _parse_chat_export_args("", "16:9") == ("dynamic", 5760, None)
     assert _parse_chat_export_args("fast", "16:9") == ("dynamic", 5760, None)
     assert _parse_chat_export_args("low 1440p", "16:9") == ("dynamic", 5760, (2560, 1440))
-    assert _parse_chat_export_args("high", "16:9") == ("optical-flow", None, None)
-    assert _parse_chat_export_args("full 4k", "9:16") == ("optical-flow", None, (2160, 3840))
+    assert _parse_chat_export_args("high", "16:9") == ("ai", None, None)
+    assert _parse_chat_export_args("full 4k", "9:16") == ("ai", None, (2160, 3840))
     with pytest.raises(ValueError, match="Unknown export option"):
         _parse_chat_export_args("ultra", "16:9")
 
@@ -1008,7 +1008,12 @@ def test_find_speech_boundary_issues_and_underwater_color_grade(tmp_path: Path) 
     from typer.testing import CliRunner
 
     from video_director.cli import app
-    from video_director.exporter import UNDERWATER_COLOR_FILTER, build_ffmpeg_clip_command
+    from video_director.exporter import (
+        BACKLIT_COLOR_FILTER,
+        BRIGHT_OUTDOOR_COLOR_FILTER,
+        UNDERWATER_COLOR_FILTER,
+        build_ffmpeg_clip_command,
+    )
     from video_director.framing import find_speech_boundary_issues
 
     # Create dummy source video + sibling analysis JSON with inline [start-end] speech timings
@@ -1065,6 +1070,18 @@ def test_find_speech_boundary_issues_and_underwater_color_grade(tmp_path: Path) 
     cmd = build_ffmpeg_clip_command(scene_cut, vid, tmp_path / "out.mp4", (1920, 1080), 30.0)
     vf = cmd[cmd.index("-vf") + 1]
     assert UNDERWATER_COLOR_FILTER in vf
+
+    # color_grade="bright_outdoor" injects the highlight-roll-off filter
+    scene_bright = scene_cut.model_copy(update={"color_grade": "bright_outdoor"})
+    cmd_bright = build_ffmpeg_clip_command(scene_bright, vid, tmp_path / "out_bright.mp4", (1920, 1080), 30.0)
+    vf_bright = cmd_bright[cmd_bright.index("-vf") + 1]
+    assert BRIGHT_OUTDOOR_COLOR_FILTER in vf_bright
+
+    # color_grade="backlit" injects the strong backlit highlight-recovery + shadow-lift filter
+    scene_backlit = scene_cut.model_copy(update={"color_grade": "backlit"})
+    cmd_backlit = build_ffmpeg_clip_command(scene_backlit, vid, tmp_path / "out_backlit.mp4", (1920, 1080), 30.0)
+    vf_backlit = cmd_backlit[cmd_backlit.index("-vf") + 1]
+    assert BACKLIT_COLOR_FILTER in vf_backlit
 
 
 def test_agy_cli_autonomous_single_session_and_fallback_preview(tmp_path: Path, monkeypatch) -> None:

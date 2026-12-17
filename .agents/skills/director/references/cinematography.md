@@ -32,8 +32,9 @@
 
 ## 2. When Working with 360° Media (`video_360` / `photo_360`)
 
-- **Dual-lens seam (`yaw = ±90°`):** Prefer framing close subjects near `0°` or
-  `±180°` rather than parking a face directly on `±90°`.
+- **Dual-lens seam (`yaw = ±90°`):** Prefer framing close subjects and crisp
+  horizontal lines (horizons, skylines, architectural edges) near `0°` or
+  `±180°` rather than placing them directly across `±90°`.
 - **`.lrv` previews vs. `flow-state` export:** Raw `.lrv` previews are not
   gyro-leveled, whereas final export levels `pitch=0°` to true gravity. For
   handheld human shots, use neutral-to-positive pitch so heads aren't cropped

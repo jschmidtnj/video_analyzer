@@ -20,6 +20,12 @@ import numpy as np
 
 from video_analyzer.projection import ViewSpec, project_view
 from video_director.ffmpeg_ops import (
+    BACKLIT_COLOR_FILTER as BACKLIT_COLOR_FILTER,
+)
+from video_director.ffmpeg_ops import (
+    BRIGHT_OUTDOOR_COLOR_FILTER as BRIGHT_OUTDOOR_COLOR_FILTER,
+)
+from video_director.ffmpeg_ops import (
     UNDERWATER_COLOR_FILTER as UNDERWATER_COLOR_FILTER,
 )
 from video_director.ffmpeg_ops import (
@@ -120,6 +126,8 @@ def _export_animated_photo_clip(
     is_360 = scene.media_type == "photo_360"
     layout = infer_layout_360(src_bgr) if is_360 else None
 
+    grade_vf = _color_grade_filter(scene)
+
     def _pipe_cmd(codec: str) -> list[str]:
         return [
             ffmpeg_bin,
@@ -146,6 +154,7 @@ def _export_animated_photo_clip(
             "0:v:0",
             "-map",
             "1:a:0",
+            *(["-vf", grade_vf] if grade_vf else []),
             *_encode_args(codec, resolution),
             "-c:a",
             "aac",

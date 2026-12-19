@@ -559,9 +559,20 @@ def test_director_prompt_360_and_cli_options(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert "v360=input=e:output=e" in res.output
     assert "5760" in res.output
+    assert "--seam-blend single-band" in res.output
     assert (run_dir / "exports" / "360" / "manifest.json").exists()
     assert (run_dir / "exports" / ".stitch_cache").exists()
     assert not (run_dir / "exports" / "360" / ".stitch_cache").exists()
+
+    # Stitch cache keys differentiate seam_blend modes
+    st_single = Insta360RsStitcher()
+    st_two = Insta360RsStitcher(seam_blend="two-band")
+    assert st_single.seam_blend == "single-band"
+    p1, c1, _ = st_single.ensure_stitched(src_dir / "VID_1.insv", tmp_path / "c", start=0.0, duration=4.0, dry_run=True)
+    p2, c2, _ = st_two.ensure_stitched(src_dir / "VID_1.insv", tmp_path / "c", start=0.0, duration=4.0, dry_run=True)
+    assert p1 != p2
+    assert c1 is not None and "--seam-blend" in c1 and "single-band" in c1
+    assert c2 is not None and "--seam-blend" in c2 and "two-band" in c2
 
 
 def test_catalog_360_filtering_and_cli_flag(tmp_path: Path) -> None:

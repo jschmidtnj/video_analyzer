@@ -620,7 +620,8 @@ def export_editor_bundle(
     _log(
         f"[export] Starting {total_scenes} clip(s) "
         f"(proj={effective_projection}, res={res[0]}x{res[1]}, codec={effective_codec}, "
-        f"workers={workers}, stab={stitcher.stabilization}, seam={stitcher.stitching_optimization}, width={width_label})"
+        f"workers={workers}, stab={stitcher.stabilization}, seam={stitcher.stitching_optimization}, "
+        f"blend={stitcher.seam_blend}, width={width_label})"
     )
 
     def _export_scene_stills(
@@ -802,6 +803,7 @@ def export_editor_bundle(
                     stabilization=hints.stabilization,
                     rolling_shutter="off" if hints.stabilization == "off" else stitcher.rolling_shutter,
                     stitching_optimization=stitcher.stitching_optimization,
+                    seam_blend=stitcher.seam_blend,
                     backend=stitcher.backend,
                     audio=stitcher.audio,
                     width=stitcher.width,

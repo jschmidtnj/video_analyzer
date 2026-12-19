@@ -28,6 +28,7 @@ class Insta360RsStitcher:
     stabilization: str = "flow-state"
     rolling_shutter: str = "auto"
     stitching_optimization: str = "ai"
+    seam_blend: str = "single-band"
     backend: str = "auto"
     audio: str = "copy"
     width: int | None = None
@@ -49,10 +50,12 @@ class Insta360RsStitcher:
         stabilization: str | None = None,
         rolling_shutter: str | None = None,
         stitching_optimization: str | None = None,
+        seam_blend: str | None = None,
     ) -> list[str]:
         stab = stabilization if stabilization is not None else self.stabilization
         rs = rolling_shutter if rolling_shutter is not None else ("off" if stab == "off" else self.rolling_shutter)
         seam = stitching_optimization if stitching_optimization is not None else self.stitching_optimization
+        blend = seam_blend if seam_blend is not None else self.seam_blend
         cmd = [
             binary_path or self.binary,
             "export-video",
@@ -66,6 +69,8 @@ class Insta360RsStitcher:
             rs,
             "--stitching-optimization",
             seam,
+            "--seam-blend",
+            blend,
         ]
         if self.width is not None:
             cmd.extend(["--width", str(self.width)])
@@ -88,7 +93,7 @@ class Insta360RsStitcher:
         """Return (stitched_path, cmd, fell_back_to_unstabilized)."""
         cache_dir.mkdir(parents=True, exist_ok=True)
         suffix = f"_{start:.2f}_{duration:.2f}" if (start is not None and duration is not None) else ""
-        mode_tag = f"_{self.stabilization}_{self.stitching_optimization}"
+        mode_tag = f"_{self.stabilization}_{self.stitching_optimization}_{self.seam_blend}"
         if self.width is not None:
             mode_tag += f"_w{self.width}"
         cached = cache_dir / f"{source_insv.stem}{suffix}{mode_tag}_equirect.mp4"

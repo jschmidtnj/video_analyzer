@@ -768,6 +768,11 @@ def cmd_export_clips(
         "--stitching-optimization",
         help="insta360-rs seam optimization (ai = fastest & highest quality, optical-flow, dynamic, off).",
     ),
+    seam_blend: str = typer.Option(
+        "single-band",
+        "--seam-blend",
+        help="insta360-rs seam blend mode (single-band = crisper & faster default, two-band, auto).",
+    ),
     video_codec: str = typer.Option(
         "h264_videotoolbox",
         "--video-codec",
@@ -833,6 +838,8 @@ def cmd_export_clips(
     load_dotenv()
     if projection is not None and projection not in ("flat", "360"):
         raise typer.BadParameter("projection must be one of: flat, 360")
+    if seam_blend not in ("auto", "single-band", "two-band"):
+        raise typer.BadParameter("seam_blend must be one of: auto, single-band, two-band")
     from video_director.exporter import export_editor_bundle
     from video_director.remote import DriveMediaFetcher
     from video_director.stitcher import Insta360RsStitcher
@@ -854,6 +861,7 @@ def cmd_export_clips(
     stitcher = Insta360RsStitcher(
         binary=insta360_bin,
         stitching_optimization=stitching_optimization,
+        seam_blend=seam_blend,
         backend=backend,
         width=stitch_width if stitch_width > 0 else None,
     )

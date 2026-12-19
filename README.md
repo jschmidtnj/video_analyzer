@@ -116,15 +116,12 @@ video.
 ### Export Prerequisites
 
 Install `ffmpeg`, `cmake`, Rust, and `insta360-rs` with GPU acceleration and AI
-stitching (using the `x4-air-stabilization` branch for Insta360 X4 Air FlowState
-support until
-[OpenSpeleo/insta360-rs#48](https://github.com/OpenSpeleo/insta360-rs/pull/48)
-is merged):
+stitching:
 
 ```bash
 brew install ffmpeg cmake rust
-cargo install --git https://github.com/jschmidtnj/insta360-rs \
-  --branch x4-air-stabilization --features cli,gpu,ai-stitching --force
+cargo install --git https://github.com/OpenSpeleo/insta360-rs \
+  --features cli,gpu,ai-stitching --force
 ```
 
 ### Workflow (Export Last)

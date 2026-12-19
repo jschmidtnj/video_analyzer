@@ -31,8 +31,10 @@ from video_director.ffmpeg_ops import (
 from video_director.ffmpeg_ops import (
     build_ffmpeg_clip_command,
     build_ffmpeg_concat_command,
+    build_ffmpeg_v360_equirect_filter,
     build_ffmpeg_v360_filter,
     build_ffmpeg_xfade_command,
+    select_video_codec,
 )
 from video_director.ffmpeg_ops import color_grade_filter as _color_grade_filter
 from video_director.ffmpeg_ops import encode_args as _encode_args
@@ -41,19 +43,23 @@ from video_director.ffmpeg_ops import probe_video_fps as _probe_video_fps
 from video_director.ffmpeg_ops import run_ffmpeg_with_fallback as _run_ffmpeg_with_fallback
 from video_director.ffmpeg_ops import run_piped_with_fallback as _run_piped_with_fallback
 from video_director.framing import (
+    dual_fisheye_to_equirect,
     estimate_equirect_yaw_jitter,
     format_duration,
     has_animated_keyframes,
+    has_animated_yaw,
     infer_layout_360,
     interpolate_camera_pose,
     load_export_hints,
     project_equirect_fast,
     resolve_scene_keyframes,
     seek_video_stream,
+    shift_equirect_yaw,
 )
 from video_director.preview import _build_contact_sheets, aspect_height, extract_video_frame, load_photo_bgr
 from video_director.preview import safe_slug as _safe_slug
-from video_director.schemas import CameraKeyframe, EditPlan, PlannedScene
+from video_director.schemas import DEFAULT_360_RESOLUTION, CameraKeyframe, EditPlan, OutputProjection, PlannedScene
+from video_director.spatial_metadata import inject_spherical_metadata
 from video_director.stitcher import Insta360RsStitcher, resolve_binary
 
 if TYPE_CHECKING:
@@ -64,6 +70,7 @@ __all__ = [
     "Insta360RsStitcher",
     "build_ffmpeg_clip_command",
     "build_ffmpeg_concat_command",
+    "build_ffmpeg_v360_equirect_filter",
     "build_ffmpeg_v360_filter",
     "build_ffmpeg_xfade_command",
     "export_editor_bundle",
@@ -118,6 +125,7 @@ def _export_animated_photo_clip(
     fps: float,
     ffmpeg_bin: str,
     video_codec: str = "h264_videotoolbox",
+    projection: OutputProjection = "flat",
 ) -> list[str]:
     """Render an animated 360-photo pan/zoom or flat-photo Ken Burns clip with silent stereo AAC."""
     width, height = resolution
@@ -125,6 +133,11 @@ def _export_animated_photo_clip(
     n_frames = max(1, int(round(scene.duration * fps)))
     is_360 = scene.media_type == "photo_360"
     layout = infer_layout_360(src_bgr) if is_360 else None
+    eq_base: np.ndarray | None = None
+    if is_360 and projection == "360":
+        eq_base = (
+            src_bgr if layout == "equirectangular" else dual_fisheye_to_equirect(src_bgr, width, height, yaw_deg=0.0)
+        )
 
     grade_vf = _color_grade_filter(scene)
 
@@ -173,7 +186,10 @@ def _export_animated_photo_clip(
         try:
             for i in range(n_frames):
                 frac = 0.0 if n_frames <= 1 else i / (n_frames - 1)
-                if is_360:
+                if is_360 and projection == "360" and eq_base is not None:
+                    pose = interpolate_camera_pose(scene.keyframes, frac * scene.duration)
+                    out_bgr = shift_equirect_yaw(eq_base, pose.yaw, width, height)
+                elif is_360:
                     pose = interpolate_camera_pose(scene.keyframes, frac * scene.duration)
                     out_bgr = (
                         project_equirect_fast(src_bgr, pose.yaw, pose.pitch, pose.fov, width, height)
@@ -215,14 +231,17 @@ def _export_animated_360_clip(
     deshake: bool = False,
     stabilize_yaw: bool = True,
     precomputed_yaw_jitter: list[float] | None = None,
+    projection: OutputProjection = "flat",
+    lock_scene_yaw: bool = False,
 ) -> list[str]:
-    """Render smooth animated yaw/pitch/fov keyframe pans from an equirectangular MP4."""
+    """Render smooth animated yaw/pitch/fov pans (flat) or dynamic yaw recentering (360° equirectangular)."""
     width, height = resolution
+    is_360_out = projection == "360"
     src_fps = _probe_video_fps(equirect_path, fallback=fps)
     yaw_jitter: list[float] = []
     if precomputed_yaw_jitter is not None:
         yaw_jitter = precomputed_yaw_jitter
-    elif stabilize_yaw and not deshake:
+    elif stabilize_yaw and (is_360_out or not deshake):
         try:
             yaw_jitter = estimate_equirect_yaw_jitter(
                 equirect_path,
@@ -263,7 +282,9 @@ def _export_animated_360_clip(
             ]
         )
         vf_parts: list[str] = []
-        if deshake:
+        if is_360_out and abs(roll_deg) > 1e-3:
+            vf_parts.append(f"v360=input=e:output=e:interp=cubic:roll={roll_deg:.2f}")
+        if deshake and not is_360_out:
             vf_parts.append("deshake=rx=16:ry=16:edge=mirror")
         grade_vf = _color_grade_filter(scene)
         if grade_vf:
@@ -286,6 +307,8 @@ def _export_animated_360_clip(
             ]
         )
         return cmd
+
+    base_yaw = scene.keyframes[0].yaw if scene.keyframes else 0.0
 
     def _run_with_codec(codec: str) -> tuple[int, list[str], str]:
         cmd = _pipe_cmd(codec)
@@ -312,17 +335,20 @@ def _export_animated_360_clip(
                             base_t = ft
                         rel_t = ft - base_t
                     pose = interpolate_camera_pose(scene.keyframes, rel_t)
-                    yaw = pose.yaw
+                    yaw = base_yaw if (is_360_out and lock_scene_yaw) else pose.yaw
                     if frame_idx < len(yaw_jitter):
                         yaw = ((yaw + yaw_jitter[frame_idx] + 180.0) % 360.0) - 180.0
                     frame_idx += 1
                     src_bgr = frame.to_ndarray(format="bgr24")
                     if rotate_180:
                         src_bgr = cv2.rotate(src_bgr, cv2.ROTATE_180)
-                    out_bgr = project_equirect_fast(src_bgr, yaw, pose.pitch, pose.fov, width, height)
-                    if abs(roll_deg) > 1e-3:
-                        M = cv2.getRotationMatrix2D((width * 0.5, height * 0.5), -roll_deg, 1.0)
-                        out_bgr = cv2.warpAffine(out_bgr, M, (width, height), borderMode=cv2.BORDER_REFLECT)
+                    if is_360_out:
+                        out_bgr = shift_equirect_yaw(src_bgr, yaw, width, height)
+                    else:
+                        out_bgr = project_equirect_fast(src_bgr, yaw, pose.pitch, pose.fov, width, height)
+                        if abs(roll_deg) > 1e-3:
+                            M = cv2.getRotationMatrix2D((width * 0.5, height * 0.5), -roll_deg, 1.0)
+                            out_bgr = cv2.warpAffine(out_bgr, M, (width, height), borderMode=cv2.BORDER_REFLECT)
                     try:
                         proc.stdin.write(out_bgr.tobytes())
                     except BrokenPipeError:
@@ -342,15 +368,20 @@ def render_export_contact_sheets(
     clip_paths: list[Path],
     output_dir: Path,
     width: int = 640,
+    projection: OutputProjection | None = None,
 ) -> list[Path]:
     """Render paginated contact sheets from actual horizon-leveled exported MP4 clips.
 
     Each tile shows a Start -> End split frame so post-stabilization pitch, headroom,
     and framing can be audited directly against the final export while `.stitch_cache` is warm.
+    When *projection* is `'360'`, projects the forward rectilinear view (`yaw=0°, pitch=0°`) of
+    each exported equirectangular clip so the tile shows what a YouTube 360° / VR viewer sees first.
     """
-    res = plan.resolution or (1920, 1080)
+    eff_proj = projection or plan.projection
+    res = (1920, 1080) if eff_proj == "360" else (plan.resolution or (1920, 1080))
     out_h = aspect_height(width, res)
     half_w = max(2, (width // 2) - ((width // 2) % 2))
+    right_w = width - half_w
     sheet_items: list[tuple[int, PlannedScene, np.ndarray]] = []
 
     for idx, (clip_path, scene) in enumerate(zip(clip_paths, plan.scenes), start=1):
@@ -362,8 +393,12 @@ def render_export_contact_sheets(
             f_end = extract_video_frame(clip_path, max(0.0, dur - min(0.25, dur * 0.1)))
         except Exception:
             continue
-        left = cv2.resize(f_start, (half_w, out_h), interpolation=cv2.INTER_AREA)
-        right = cv2.resize(f_end, (width - half_w, out_h), interpolation=cv2.INTER_AREA)
+        if eff_proj == "360":
+            left = project_equirect_fast(f_start, 0.0, 0.0, 100.0, half_w, out_h)
+            right = project_equirect_fast(f_end, 0.0, 0.0, 100.0, right_w, out_h)
+        else:
+            left = cv2.resize(f_start, (half_w, out_h), interpolation=cv2.INTER_AREA)
+            right = cv2.resize(f_end, (right_w, out_h), interpolation=cv2.INTER_AREA)
         tile = np.concatenate([left, right], axis=1)
         cv2.line(tile, (half_w, 0), (half_w, out_h - 1), (220, 220, 220), 2)
         sheet_items.append((idx, scene, tile))
@@ -387,17 +422,26 @@ def _export_still_jpeg(
     yaw: float = 0.0,
     pitch: float = 0.0,
     fov: float = 95.0,
+    projection: OutputProjection = "flat",
 ) -> Path:
-    """Export a high-resolution flat JPEG still for editor canvas placement (dewarping photo_360)."""
+    """Export a high-resolution JPEG still (recentered 2:1 equirectangular in 360° mode, or dewarped flat)."""
     frame = load_photo_bgr(src)
     if media_type == "photo_360":
-        frame = project_view(
-            frame,
-            layout=infer_layout_360(frame),
-            view=ViewSpec(name=output_path.stem, yaw_deg=yaw, pitch_deg=pitch, fov_deg=fov),
-            out_w=resolution[0],
-            out_h=resolution[1],
-        )
+        layout = infer_layout_360(frame)
+        if projection == "360":
+            frame = (
+                shift_equirect_yaw(frame, yaw, resolution[0], resolution[1])
+                if layout == "equirectangular"
+                else dual_fisheye_to_equirect(frame, resolution[0], resolution[1], yaw_deg=yaw)
+            )
+        else:
+            frame = project_view(
+                frame,
+                layout=layout,
+                view=ViewSpec(name=output_path.stem, yaw_deg=yaw, pitch_deg=pitch, fov_deg=fov),
+                out_w=resolution[0],
+                out_h=resolution[1],
+            )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(output_path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
     return output_path
@@ -407,14 +451,18 @@ def render_editor_storyboard(
     plan: EditPlan,
     exported_files: list[str],
     scene_assets: list[list[str]] | None = None,
+    projection: OutputProjection | None = None,
+    resolution: tuple[int, int] | None = None,
 ) -> str:
     """Generate a copy-paste Markdown storyboard for assembling the project in a video editor."""
-    res_str = (
-        f"{plan.aspect_ratio} ({plan.resolution[0]}x{plan.resolution[1]})" if plan.resolution else plan.aspect_ratio
-    )
+    eff_proj = projection or plan.projection
+    eff_res = resolution or plan.resolution
+    eff_aspect = "2:1" if eff_proj == "360" else plan.aspect_ratio
+    res_str = f"{eff_aspect} ({eff_res[0]}x{eff_res[1]})" if eff_res else eff_aspect
     lines = [
         f"# Editor Storyboard: {plan.project_name}",
         "",
+        f"- **Projection:** {'360° equirectangular (Spatial Media V1 metadata embedded)' if eff_proj == '360' else 'flat'}",
         f"- **Aspect Ratio:** {res_str}",
         f"- **Total Duration:** {plan.total_duration:.1f}s ({len(plan.scenes)} scenes)",
     ]
@@ -423,13 +471,24 @@ def render_editor_storyboard(
     if plan.prompt:
         lines.append(f"- **Creative Brief:** {plan.prompt}")
 
+    import_steps = (
+        [
+            "1. Upload the stitched `.mp4` directly to YouTube 360° / VR players, or import this export folder into a 360°-capable editor.",
+            "2. Each numbered `.mp4` clip is already recentered so its planned primary viewing angle starts at forward center (`yaw=0°`).",
+            "3. Paste any scene titles, captions, or voiceover scripts from the table below.",
+        ]
+        if eff_proj == "360"
+        else [
+            "1. Import this export folder into your video editor.",
+            "2. Drag the numbered `.mp4` clips and `.jpg` still photos onto your scenes/timeline in order (`01_...` through the last scene).",
+            "3. Paste any scene titles, captions, or voiceover scripts from the table below.",
+        ]
+    )
     lines.extend(
         [
             "",
             "## Import Checklist",
-            "1. Import this export folder into your video editor.",
-            "2. Drag the numbered `.mp4` clips and `.jpg` still photos onto your scenes/timeline in order (`01_...` through the last scene).",
-            "3. Paste any scene titles, captions, or voiceover scripts from the table below.",
+            *import_steps,
             "",
             "## Scenes",
             "",
@@ -476,6 +535,8 @@ def export_editor_bundle(
     skip_existing: bool = True,
     workers: int = 2,
     resolution_override: tuple[int, int] | None = None,
+    projection_override: OutputProjection | None = None,
+    lock_scene_yaw: bool = False,
     include_photos_in_stitch: bool = False,
     remote_fetcher: DriveMediaFetcher | None = None,
     cleanup_remote: bool = True,
@@ -488,14 +549,34 @@ def export_editor_bundle(
     stitch_cache.mkdir(parents=True, exist_ok=True)
     remote_cache = stitch_cache / ".remote_cache"
     stitcher = stitcher or Insta360RsStitcher()
-    res = resolution_override or plan.resolution or (1920, 1080)
+    effective_projection: OutputProjection = projection_override or plan.projection
+    is_360_out = effective_projection == "360"
+    skipped_flat_scenes: list[str] = []
+    effective_plan = plan
+    if is_360_out:
+        scenes_360 = [sc for sc in plan.scenes if sc.media_type in ("video_360", "photo_360")]
+        skipped_flat_scenes = [sc.id for sc in plan.scenes if sc.media_type in ("video_flat", "photo_flat")]
+        if not scenes_360:
+            raise ValueError(
+                "360° export requires at least one 360° scene (`video_360` or `photo_360`); "
+                f"all {len(plan.scenes)} scene(s) in '{plan.project_name}' are flat."
+            )
+        if skipped_flat_scenes:
+            effective_plan = plan.model_copy(update={"scenes": scenes_360})
+    if resolution_override is not None:
+        res = resolution_override
+    elif is_360_out and plan.projection != "360":
+        res = DEFAULT_360_RESOLUTION
+    else:
+        res = plan.resolution or (DEFAULT_360_RESOLUTION if is_360_out else (1920, 1080))
+    effective_codec = select_video_codec(video_codec, res)
 
     resolved_ffmpeg = resolve_binary(ffmpeg_bin, fallback_dirs=(Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
     if not dry_run and resolved_ffmpeg is None:
         raise RuntimeError(f"`{ffmpeg_bin}` not found on PATH. Install it with `brew install ffmpeg`.")
     ffmpeg_exe = resolved_ffmpeg or ffmpeg_bin
 
-    total_scenes = len(plan.scenes)
+    total_scenes = len(effective_plan.scenes)
     log_lock = threading.Lock()
     completed_count = 0
     rendered_count = 0
@@ -531,9 +612,15 @@ def export_editor_bundle(
             )
 
     width_label = str(stitcher.width) if stitcher.width else "native"
+    if skipped_flat_scenes:
+        _log(
+            f"[export] Auto-skipping {len(skipped_flat_scenes)} flat scene(s) in 360° mode: "
+            f"{', '.join(skipped_flat_scenes)}"
+        )
     _log(
         f"[export] Starting {total_scenes} clip(s) "
-        f"(workers={workers}, stab={stitcher.stabilization}, seam={stitcher.stitching_optimization}, width={width_label})"
+        f"(proj={effective_projection}, res={res[0]}x{res[1]}, codec={effective_codec}, "
+        f"workers={workers}, stab={stitcher.stabilization}, seam={stitcher.stitching_optimization}, width={width_label})"
     )
 
     def _export_scene_stills(
@@ -541,7 +628,7 @@ def export_editor_bundle(
         scene: PlannedScene,
         primary_src: Path,
     ) -> tuple[str | None, list[dict]]:
-        """Export ready-to-place flat JPEG stills for photo scenes and any attached companion photos."""
+        """Export ready-to-place JPEG stills for photo scenes and any attached companion photos."""
         slug = _safe_slug(scene.id)
         still_name: str | None = None
         if scene.media_type in ("photo_360", "photo_flat"):
@@ -557,6 +644,7 @@ def export_editor_bundle(
                     yaw=kf.yaw,
                     pitch=kf.pitch,
                     fov=kf.fov,
+                    projection=effective_projection,
                 )
 
         exported_photos: list[dict] = []
@@ -574,10 +662,11 @@ def export_editor_bundle(
                     src=p_src,
                     media_type=photo.media_type,
                     output_path=p_out_path,
-                    resolution=res,
+                    resolution=res if not is_360_out else (1920, 1080),
                     yaw=photo.yaw,
                     pitch=photo.pitch,
                     fov=photo.fov,
+                    projection="flat",
                 )
             p_meta: dict = {
                 "file": p_out_name,
@@ -611,6 +700,9 @@ def export_editor_bundle(
             "narration": scene.narration,
             "transition": scene.transition,
         }
+        if scene.media_type in ("video_360", "photo_360") and scene.keyframes:
+            meta["primary_yaw"] = scene.keyframes[0].yaw
+            meta["keyframes"] = [kf.model_dump() for kf in scene.keyframes]
         if still_name:
             meta["still_image"] = still_name
         if photos_meta:
@@ -652,10 +744,13 @@ def export_editor_bundle(
         pre_trimmed = False
         rotate_180 = hints.rotate_180
         roll_deg = hints.roll_deg
-        needs_deshake = hints.stabilization == "off"
+        needs_deshake = (hints.stabilization == "off") and not is_360_out
         effective_scene = scene
 
-        if scene.media_type == "photo_360" and has_animated_keyframes(scene) and not dry_run:
+        photo_360_animated = (
+            (not lock_scene_yaw and has_animated_yaw(scene)) if is_360_out else has_animated_keyframes(scene)
+        )
+        if scene.media_type == "photo_360" and photo_360_animated and not dry_run:
             scene_cmds.append(
                 _export_animated_photo_clip(
                     scene=scene,
@@ -664,7 +759,31 @@ def export_editor_bundle(
                     resolution=res,
                     fps=plan.fps,
                     ffmpeg_bin=ffmpeg_exe,
-                    video_codec=video_codec,
+                    video_codec=effective_codec,
+                    projection=effective_projection,
+                )
+            )
+            if is_360_out:
+                inject_spherical_metadata(out_path)
+            _log_done(idx, out_name, time.monotonic() - t0)
+            return (
+                out_path,
+                out_name,
+                _scene_meta(idx, scene, out_name, still_name=still_name, photos_meta=photos_meta),
+                scene_cmds,
+            )
+
+        if scene.media_type == "photo_flat" and scene.ken_burns and not is_360_out and not dry_run:
+            scene_cmds.append(
+                _export_animated_photo_clip(
+                    scene=scene,
+                    photo_path=src,
+                    output_path=out_path,
+                    resolution=res,
+                    fps=plan.fps,
+                    ffmpeg_bin=ffmpeg_exe,
+                    video_codec=effective_codec,
+                    projection="flat",
                 )
             )
             _log_done(idx, out_name, time.monotonic() - t0)
@@ -675,27 +794,7 @@ def export_editor_bundle(
                 scene_cmds,
             )
 
-        if scene.media_type == "photo_flat" and scene.ken_burns and not dry_run:
-            scene_cmds.append(
-                _export_animated_photo_clip(
-                    scene=scene,
-                    photo_path=src,
-                    output_path=out_path,
-                    resolution=res,
-                    fps=plan.fps,
-                    ffmpeg_bin=ffmpeg_exe,
-                    video_codec=video_codec,
-                )
-            )
-            _log_done(idx, out_name, time.monotonic() - t0)
-            return (
-                out_path,
-                out_name,
-                _scene_meta(idx, scene, out_name, still_name=still_name, photos_meta=photos_meta),
-                scene_cmds,
-            )
-
-        stabilize_yaw = not needs_deshake
+        stabilize_yaw = hints.stabilization != "off"
         if scene.media_type == "video_360" and src.suffix.lower() == ".insv":
             scene_stitcher = (
                 Insta360RsStitcher(
@@ -719,24 +818,43 @@ def export_editor_bundle(
             ffmpeg_input = stitched_path
             pre_trimmed = True
             rotate_180 = rotate_180 or used_fallback
-            needs_deshake = needs_deshake or used_fallback or (scene_stitcher.stabilization == "off")
-            stabilize_yaw = (scene_stitcher.stabilization == "flow-state") and not needs_deshake
+            unstabilized = used_fallback or (scene_stitcher.stabilization == "off")
+            needs_deshake = (needs_deshake or unstabilized) and not is_360_out
+            stabilize_yaw = (scene_stitcher.stabilization == "flow-state") and not unstabilized
         elif scene.media_type == "photo_360" and not dry_run:
             kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
             frame = load_photo_bgr(src)
-            dewarped = project_view(
-                frame,
-                layout=infer_layout_360(frame),
-                view=ViewSpec(name=scene.id, yaw_deg=kf.yaw, pitch_deg=kf.pitch, fov_deg=kf.fov),
-                out_w=res[0],
-                out_h=res[1],
-            )
-            dewarped_png = stitch_cache / f"{idx:02d}_{_safe_slug(scene.id)}_dewarped.png"
-            cv2.imwrite(str(dewarped_png), dewarped)
-            ffmpeg_input = dewarped_png
-            effective_scene = scene.model_copy(update={"media_type": "photo_flat"})
+            layout = infer_layout_360(frame)
+            if is_360_out:
+                recentered = (
+                    shift_equirect_yaw(frame, kf.yaw, res[0], res[1])
+                    if layout == "equirectangular"
+                    else dual_fisheye_to_equirect(frame, res[0], res[1], yaw_deg=kf.yaw)
+                )
+                recentered_png = stitch_cache / f"{idx:02d}_{_safe_slug(scene.id)}_equirect.png"
+                cv2.imwrite(str(recentered_png), recentered)
+                ffmpeg_input = recentered_png
+                effective_scene = scene.model_copy(
+                    update={"keyframes": [CameraKeyframe(t=0.0, yaw=0.0, pitch=0.0, fov=90.0)]}
+                )
+            else:
+                dewarped = project_view(
+                    frame,
+                    layout=layout,
+                    view=ViewSpec(name=scene.id, yaw_deg=kf.yaw, pitch_deg=kf.pitch, fov_deg=kf.fov),
+                    out_w=res[0],
+                    out_h=res[1],
+                )
+                dewarped_png = stitch_cache / f"{idx:02d}_{_safe_slug(scene.id)}_dewarped.png"
+                cv2.imwrite(str(dewarped_png), dewarped)
+                ffmpeg_input = dewarped_png
+                effective_scene = scene.model_copy(update={"media_type": "photo_flat"})
 
-        use_animated_360 = effective_scene.media_type == "video_360" and has_animated_keyframes(effective_scene)
+        use_animated_360 = effective_scene.media_type == "video_360" and (
+            (not lock_scene_yaw and has_animated_yaw(effective_scene))
+            if is_360_out
+            else has_animated_keyframes(effective_scene)
+        )
         static_yaw_jitter: list[float] | None = None
         if effective_scene.media_type == "video_360" and not use_animated_360 and stabilize_yaw and not dry_run:
             try:
@@ -761,13 +879,15 @@ def export_editor_bundle(
                     resolution=res,
                     fps=plan.fps,
                     ffmpeg_bin=ffmpeg_exe,
-                    video_codec=video_codec,
+                    video_codec=effective_codec,
                     pre_trimmed=pre_trimmed,
                     rotate_180=rotate_180,
                     roll_deg=roll_deg,
                     deshake=needs_deshake,
                     stabilize_yaw=stabilize_yaw,
                     precomputed_yaw_jitter=static_yaw_jitter,
+                    projection=effective_projection,
+                    lock_scene_yaw=lock_scene_yaw or (static_yaw_jitter is not None),
                 )
             )
         else:
@@ -785,12 +905,16 @@ def export_editor_bundle(
                     rotate_180=rotate_180,
                     roll_deg=roll_deg,
                     deshake=needs_deshake,
+                    projection=effective_projection,
                 )
 
             if dry_run:
-                scene_cmds.append(_build_clip(video_codec))
+                scene_cmds.append(_build_clip(effective_codec))
             else:
-                scene_cmds.append(_run_ffmpeg_with_fallback(_build_clip, video_codec))
+                scene_cmds.append(_run_ffmpeg_with_fallback(_build_clip, effective_codec))
+
+        if is_360_out and not dry_run:
+            inject_spherical_metadata(out_path)
 
         _log_done(idx, out_name, time.monotonic() - t0)
         return (
@@ -800,7 +924,7 @@ def export_editor_bundle(
             scene_cmds,
         )
 
-    indexed = list(enumerate(plan.scenes, start=1))
+    indexed = list(enumerate(effective_plan.scenes, start=1))
     try:
         if dry_run or workers <= 1 or len(indexed) <= 1:
             results = [_export_one(idx, sc) for idx, sc in indexed]
@@ -826,14 +950,15 @@ def export_editor_bundle(
     if stitch_final and clip_paths:
         stitch_pairs = [
             (p, sc)
-            for p, sc in zip(clip_paths, plan.scenes)
+            for p, sc in zip(clip_paths, effective_plan.scenes)
             if include_photos_in_stitch or sc.media_type not in ("photo_360", "photo_flat")
         ]
         excluded_photos = len(clip_paths) - len(stitch_pairs)
         if stitch_pairs:
             stitch_clips = [p for p, _ in stitch_pairs]
             stitch_scenes = [sc for _, sc in stitch_pairs]
-            stitched_path = output_dir / f"{_safe_slug(plan.project_name)}_stitched.mp4"
+            stitched_suffix = "_360_stitched.mp4" if is_360_out else "_stitched.mp4"
+            stitched_path = output_dir / f"{_safe_slug(plan.project_name)}{stitched_suffix}"
             uses_xfade = len(stitch_clips) > 1 and any(
                 sc.transition in ("crossfade", "fade_black") for sc in stitch_scenes[1:]
             )
@@ -857,9 +982,9 @@ def export_editor_bundle(
                     )
 
                 if dry_run:
-                    commands.append(_build_xfade(video_codec))
+                    commands.append(_build_xfade(effective_codec))
                 else:
-                    commands.append(_run_ffmpeg_with_fallback(_build_xfade, video_codec))
+                    commands.append(_run_ffmpeg_with_fallback(_build_xfade, effective_codec))
             else:
                 concat_list = output_dir / "concat.txt"
                 concat_list.write_text("\n".join(f"file '{p.name}'" for p in stitch_clips) + "\n", encoding="utf-8")
@@ -867,21 +992,27 @@ def export_editor_bundle(
                 commands.append(concat_cmd)
                 if not dry_run:
                     subprocess.run(concat_cmd, check=True)
+            if is_360_out and not dry_run:
+                inject_spherical_metadata(stitched_path)
             _log(f"[stitch] Done {stitched_path.name} ({time.monotonic() - t_stitch:.1f}s)")
         else:
             _log("[stitch] Skipping stitched video (no video scenes to stitch)")
 
     manifest_path = output_dir / "manifest.json"
-    manifest_payload = {
-        "project_name": plan.project_name,
-        "aspect_ratio": plan.aspect_ratio,
+    manifest_payload: dict = {
+        "project_name": effective_plan.project_name,
+        "projection": effective_projection,
+        "spherical_metadata": is_360_out,
+        "aspect_ratio": "2:1" if is_360_out else effective_plan.aspect_ratio,
         "resolution": list(res),
-        "fps": plan.fps,
-        "total_duration": plan.total_duration,
-        "music_mood": plan.music_mood,
+        "fps": effective_plan.fps,
+        "total_duration": effective_plan.total_duration,
+        "music_mood": effective_plan.music_mood,
         "stitched_file": stitched_path.name if stitched_path else None,
         "scenes": manifest_scenes,
     }
+    if skipped_flat_scenes:
+        manifest_payload["skipped_flat_scenes"] = skipped_flat_scenes
     manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
 
     scene_extra_assets: list[list[str]] = []
@@ -895,11 +1026,20 @@ def export_editor_bundle(
 
     storyboard_path = output_dir / "storyboard.md"
     storyboard_path.write_text(
-        render_editor_storyboard(plan, exported_names, scene_assets=scene_extra_assets), encoding="utf-8"
+        render_editor_storyboard(
+            effective_plan,
+            exported_names,
+            scene_assets=scene_extra_assets,
+            projection=effective_projection,
+            resolution=res,
+        ),
+        encoding="utf-8",
     )
 
     if not dry_run and clip_paths:
-        sheets = render_export_contact_sheets(plan, clip_paths, output_dir=output_dir)
+        sheets = render_export_contact_sheets(
+            effective_plan, clip_paths, output_dir=output_dir, projection=effective_projection
+        )
         if sheets:
             _log(f"[export] Wrote {len(sheets)} post-export contact sheet(s) in {output_dir}")
 

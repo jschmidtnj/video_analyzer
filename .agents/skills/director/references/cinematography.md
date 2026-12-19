@@ -52,3 +52,11 @@
   and End if the camera rotates) to match what's on screen to what they're
   seeing or saying in order—via a reveal pan, wider framing, or a paired
   shot—instead of guessing or assuming the physical lens points there.
+- **When targeting 360° equirectangular output (`"projection": "360"`):**
+  - Only select `video_360` and `photo_360` clips (`video_flat` and `photo_flat`
+    are not supported in 360° plans).
+  - Set `yaw` keyframe(s) (or `track_object`) to put the primary subject at
+    forward center (`yaw=0°` after export), and keep `pitch: 0.0` so FlowState's
+    gravity-leveled horizon stays level in YouTube 360° and VR headsets.
+  - Favor gentle yaw guidance or steady per-scene yaw over fast sweeping pans so
+    viewers can look around comfortably.

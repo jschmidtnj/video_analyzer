@@ -18,6 +18,7 @@ from video_director.framing import (
     find_proxy_for_media,
     format_duration,
     has_animated_keyframes,
+    has_animated_yaw,
     infer_layout_360,
     interpolate_camera_pose,
     project_equirect_fast,
@@ -136,7 +137,8 @@ def render_previews(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     source_root = Path(plan.source_dir)
-    res = plan.resolution or (1920, 1080)
+    is_360_plan = plan.projection == "360"
+    res = (1920, 1080) if is_360_plan else (plan.resolution or (1920, 1080))
     out_h = aspect_height(width, res)
     written: list[Path] = []
     sheet_items: list[tuple[int, PlannedScene, np.ndarray]] = []
@@ -157,23 +159,26 @@ def render_previews(
 
         if scene.media_type in ("video_360", "photo_360"):
             layout = infer_layout_360(frame_start)
+            start_pitch = 0.0 if is_360_plan else kf_start.pitch
+            start_fov = 100.0 if is_360_plan else kf_start.fov
             rendered = project_view(
                 frame_start,
                 layout=layout,
-                view=ViewSpec(name=scene.id, yaw_deg=kf_start.yaw, pitch_deg=kf_start.pitch, fov_deg=kf_start.fov),
+                view=ViewSpec(name=scene.id, yaw_deg=kf_start.yaw, pitch_deg=start_pitch, fov_deg=start_fov),
                 out_w=width,
                 out_h=out_h,
             )
             tile_img = rendered
-            if scene.media_type == "video_360" and has_animated_keyframes(scene):
+            show_split = has_animated_yaw(scene) if is_360_plan else has_animated_keyframes(scene)
+            if scene.media_type == "video_360" and show_split:
                 kf_end = scene.keyframes[-1]
                 frame_end = extract_video_frame(media_path, max(scene.start, scene.end - 0.1))
+                end_pitch = 0.0 if is_360_plan else kf_end.pitch
+                end_fov = 100.0 if is_360_plan else kf_end.fov
                 rendered_end = project_view(
                     frame_end,
                     layout=infer_layout_360(frame_end),
-                    view=ViewSpec(
-                        name=f"{scene.id}_end", yaw_deg=kf_end.yaw, pitch_deg=kf_end.pitch, fov_deg=kf_end.fov
-                    ),
+                    view=ViewSpec(name=f"{scene.id}_end", yaw_deg=kf_end.yaw, pitch_deg=end_pitch, fov_deg=end_fov),
                     out_w=width,
                     out_h=out_h,
                 )
@@ -224,7 +229,8 @@ def render_proxy_rough_cut(
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     source_root = Path(plan.source_dir)
-    res = plan.resolution or (1920, 1080)
+    is_360_plan = plan.projection == "360"
+    res = (1920, 1080) if is_360_plan else (plan.resolution or (1920, 1080))
     out_w = width - (width % 2)
     out_h = aspect_height(out_w, res)
     resolved_ffmpeg = _resolve_ffmpeg(ffmpeg_bin)
@@ -287,7 +293,12 @@ def render_proxy_rough_cut(
                         project_view(
                             frame,
                             layout=infer_layout_360(frame),
-                            view=ViewSpec(name=scene.id, yaw_deg=kf.yaw, pitch_deg=kf.pitch, fov_deg=kf.fov),
+                            view=ViewSpec(
+                                name=scene.id,
+                                yaw_deg=kf.yaw,
+                                pitch_deg=0.0 if is_360_plan else kf.pitch,
+                                fov_deg=100.0 if is_360_plan else kf.fov,
+                            ),
                             out_w=out_w,
                             out_h=out_h,
                         )
@@ -326,15 +337,15 @@ def render_proxy_rough_cut(
                         pose = interpolate_camera_pose(scene.keyframes, max(0.0, ft - scene.start))
                         if scene.media_type == "video_360":
                             layout = infer_layout_360(src_bgr)
+                            p_pitch = 0.0 if is_360_plan else pose.pitch
+                            p_fov = 100.0 if is_360_plan else pose.fov
                             rendered = (
-                                project_equirect_fast(src_bgr, pose.yaw, pose.pitch, pose.fov, out_w, out_h)
+                                project_equirect_fast(src_bgr, pose.yaw, p_pitch, p_fov, out_w, out_h)
                                 if layout == "equirectangular"
                                 else project_view(
                                     src_bgr,
                                     layout=layout,
-                                    view=ViewSpec(
-                                        name=scene.id, yaw_deg=pose.yaw, pitch_deg=pose.pitch, fov_deg=pose.fov
-                                    ),
+                                    view=ViewSpec(name=scene.id, yaw_deg=pose.yaw, pitch_deg=p_pitch, fov_deg=p_fov),
                                     out_w=out_w,
                                     out_h=out_h,
                                 )

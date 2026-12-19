@@ -154,10 +154,17 @@ poetry run video-director refine-edit runs/<project>/edit_plan.json \
   --catalog runs/<project>/catalog.json --feedback "Tighten pacing on chapter 2"
 
 # 4. Final GPU-accelerated export (flow-state + ai seam + FFmpeg v360 + VideoToolbox)
-# Defaults to 1080p highest quality; supports --resolution 720p|1080p|1440p|4k and --stitch
+# Defaults to 1080p flat highest quality; supports --resolution 720p|1080p|1440p|4k and --stitch
 poetry run video-director export-clips runs/<project>/edit_plan.json -o runs/<project>/exports/ --stitch
 
-# Or run the interactive human-in-the-loop terminal chat (plan/refine, /preview, /export fast|high)
+# (Optional) Export as YouTube/VR-ready 360° equirectangular video (defaults to <plan_dir>/exports/360/,
+# auto-skips flat scenes, shares exports/.stitch_cache with flat exports, and embeds Spatial Media V1 metadata)
+poetry run video-director export-clips runs/<project>/edit_plan.json --projection 360 --resolution 5.7k --stitch
+
+# Or plan directly for 360° output (sets projection="360", aspect_ratio="2:1")
+poetry run video-director plan-edit <media_dir> --projection 360 --prompt "<brief>" --name <project> -o runs/<project>/edit_plan.json
+
+# Or run the interactive human-in-the-loop terminal chat (plan/refine, /preview, /export fast|high [flat|360] [res])
 poetry run video-director chat <media_dir> --name <project>
 ```
 

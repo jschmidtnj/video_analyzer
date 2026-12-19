@@ -9,25 +9,45 @@ from pydantic import BaseModel, Field, model_validator
 
 from video_analyzer.schemas import MediaType
 
-AspectRatio = Literal["16:9", "9:16", "1:1"]
-ResolutionPreset = Literal["720p", "1080p", "1440p", "4k"]
+AspectRatio = Literal["16:9", "9:16", "1:1", "2:1"]
+OutputProjection = Literal["flat", "360"]
+ResolutionPreset = Literal["720p", "1080p", "1440p", "4k", "5.7k", "8k"]
 
-RESOLUTION_PRESETS: dict[ResolutionPreset, dict[AspectRatio, tuple[int, int]]] = {
-    "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)},
-    "1080p": {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080)},
-    "1440p": {"16:9": (2560, 1440), "9:16": (1440, 2560), "1:1": (1440, 1440)},
-    "4k": {"16:9": (3840, 2160), "9:16": (2160, 3840), "1:1": (2160, 2160)},
+RESOLUTION_PRESETS: dict[str, dict[str, tuple[int, int]]] = {
+    "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720), "2:1": (1440, 720)},
+    "1080p": {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "2:1": (1920, 960)},
+    "1440p": {"16:9": (2560, 1440), "9:16": (1440, 2560), "1:1": (1440, 1440), "2:1": (2880, 1440)},
+    "4k": {"16:9": (3840, 2160), "9:16": (2160, 3840), "1:1": (2160, 2160), "2:1": (3840, 1920)},
 }
 
-DEFAULT_RESOLUTIONS: dict[AspectRatio, tuple[int, int]] = RESOLUTION_PRESETS["1080p"]
+RESOLUTION_PRESETS_360: dict[str, tuple[int, int]] = {
+    "720p": (1440, 720),
+    "1080p": (1920, 960),
+    "2k": (1920, 960),
+    "1440p": (2880, 1440),
+    "4k": (3840, 1920),
+    "5.7k": (5760, 2880),
+    "8k": (7680, 3840),
+}
+
+DEFAULT_RESOLUTIONS: dict[str, tuple[int, int]] = RESOLUTION_PRESETS["1080p"]
+DEFAULT_360_RESOLUTION: tuple[int, int] = RESOLUTION_PRESETS_360["4k"]
 
 
-def resolve_resolution(aspect_ratio: AspectRatio, preset: str = "1080p") -> tuple[int, int]:
-    """Return (width, height) for *aspect_ratio* and resolution *preset* (720p, 1080p, 1440p, 4k)."""
+def resolve_resolution(
+    aspect_ratio: AspectRatio,
+    preset: str = "1080p",
+    projection: OutputProjection = "flat",
+) -> tuple[int, int]:
+    """Return (width, height) for *aspect_ratio*, *preset*, and output *projection* ('flat' or '360')."""
     key = preset.strip().lower()
+    if projection == "360" or aspect_ratio == "2:1":
+        if key not in RESOLUTION_PRESETS_360:
+            raise ValueError(f"Unsupported 360° resolution preset '{preset}'. Choose from: 1080p, 1440p, 4k, 5.7k, 8k.")
+        return RESOLUTION_PRESETS_360[key]
     if key not in RESOLUTION_PRESETS:
         raise ValueError(f"Unsupported resolution preset '{preset}'. Choose from: 720p, 1080p, 1440p, 4k.")
-    return RESOLUTION_PRESETS[key][aspect_ratio]  # type: ignore[index]
+    return RESOLUTION_PRESETS[key][aspect_ratio]
 
 
 class CameraKeyframe(BaseModel):
@@ -125,10 +145,20 @@ class EditPlan(BaseModel):
     project_name: str = Field(..., min_length=1, description="Short project name (e.g., 'trip_recap').")
     prompt: str | None = Field(None, description="Creative brief / user prompt used to generate this plan.")
     source_dir: str = Field(..., description="Directory containing the raw media and *_analysis.json files.")
+    projection: OutputProjection = Field(
+        "flat",
+        description=(
+            "Output projection: 'flat' (reframed rectilinear video) or '360' "
+            "(2:1 equirectangular 360-degree video recentered to each scene's planned yaw)."
+        ),
+    )
     aspect_ratio: AspectRatio = "16:9"
     resolution: tuple[int, int] | None = Field(
         None,
-        description="Output [width, height] in pixels. Defaults to 1080p for the chosen aspect_ratio.",
+        description=(
+            "Output [width, height] in pixels. Defaults to 1080p for flat aspect ratios, "
+            "or 3840x1920 (4K 2:1) when projection='360'."
+        ),
     )
     fps: float = Field(30.0, gt=0.0, le=120.0)
     music_mood: str | None = Field(None, description="Suggested background music vibe for the edit.")
@@ -136,7 +166,17 @@ class EditPlan(BaseModel):
 
     @model_validator(mode="after")
     def _default_resolution(self) -> EditPlan:
-        if self.resolution is None:
+        if self.projection == "360":
+            flat_scenes = [sc.id for sc in self.scenes if sc.media_type in ("video_flat", "photo_flat")]
+            if flat_scenes:
+                raise ValueError(
+                    "360° edit plans only support 360° media (`video_360`, `photo_360`); "
+                    f"remove or replace flat scene(s): {', '.join(flat_scenes)}."
+                )
+            self.aspect_ratio = "2:1"
+            if self.resolution is None:
+                self.resolution = DEFAULT_360_RESOLUTION
+        elif self.resolution is None:
             self.resolution = DEFAULT_RESOLUTIONS[self.aspect_ratio]
         return self
 

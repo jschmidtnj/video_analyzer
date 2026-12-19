@@ -32,7 +32,7 @@ from video_director.catalog import (
 )
 from video_director.preview import render_previews
 from video_director.remote import DriveMediaFetcher
-from video_director.schemas import AspectRatio, EditPlan
+from video_director.schemas import AspectRatio, EditPlan, OutputProjection
 
 DirectorRunner = Literal["sdk", "cli"]
 
@@ -139,12 +139,22 @@ def build_director_prompt(
     project_name: str = "video_recap",
     catalog_index_path: Path | None = None,
     schema_path: Path | None = None,
+    projection: OutputProjection = "flat",
 ) -> str:
     """Build the task prompt passed to the Antigravity Director Agent."""
     resolved_schema = write_edit_plan_schema(schema_path or DEFAULT_EDIT_PLAN_SCHEMA_PATH)
     index_line = f"- **Compact catalog index:** `{catalog_index_path}`\n" if catalog_index_path is not None else ""
     duration_line = (
         f"- **Target total duration:** ~{target_duration_sec} seconds\n" if target_duration_sec is not None else ""
+    )
+    eff_aspect: AspectRatio = "2:1" if projection == "360" else aspect_ratio
+    projection_note = (
+        "- **Output projection:** `360` (2:1 equirectangular 360° video for YouTube 360° / VR / 360° editing)\n"
+        '  - Set `"projection": "360"` and `"aspect_ratio": "2:1"` in the EditPlan.\n'
+        "  - Only select `video_360` (and `photo_360`) clips — do not include `video_flat` or `photo_flat` scenes.\n"
+        "  - Choose accurate `yaw` keyframe(s) (and optional `track_object`) so each scene opens centered on the main subject at forward center (`yaw=0°` after export) and smoothly guides yaw if the action shifts. Keep `pitch: 0.0` (horizon stays gravity-leveled in 360° output) and avoid parking the primary subject on the dual-lens seam (`yaw = ±90°`).\n"
+        if projection == "360"
+        else f"- **Output projection:** `flat`\n- **Aspect ratio:** {eff_aspect}\n"
     )
     return (
         f"Create an `EditPlan` JSON file at `{output_plan_path}`.\n\n"
@@ -154,7 +164,7 @@ def build_director_prompt(
         f"- **EditPlan JSON schema:** `{resolved_schema}` (read this file for exact field names and constraints)\n"
         f"- **Creative brief:** {creative_prompt}\n"
         f"{duration_line}"
-        f"- **Aspect ratio:** {aspect_ratio}\n"
+        f"{projection_note}"
     )
 
 
@@ -317,6 +327,7 @@ async def run_director_agent_async(
     max_validation_retries: int = 2,
     check_files: bool = True,
     stream_output: bool = True,
+    projection: OutputProjection = "flat",
 ) -> EditPlan:
     """Create a new EditPlan via the Antigravity SDK Director Agent."""
     prompt = build_director_prompt(
@@ -327,6 +338,7 @@ async def run_director_agent_async(
         aspect_ratio=aspect_ratio,
         project_name=project_name,
         catalog_index_path=catalog_index_path,
+        projection=projection,
     )
     return await _run_agent_session(
         catalog_path=catalog_path,
@@ -462,6 +474,7 @@ def run_director_agent(
     max_validation_retries: int = 2,
     check_files: bool = True,
     stream_output: bool = True,
+    projection: OutputProjection = "flat",
 ) -> EditPlan:
     """Run the Director Agent via either the Antigravity Python SDK (`sdk`) or Antigravity CLI (`cli`)."""
     if runner == "cli":
@@ -473,6 +486,7 @@ def run_director_agent(
             aspect_ratio=aspect_ratio,
             project_name=project_name,
             catalog_index_path=catalog_index_path,
+            projection=projection,
         )
         return _run_agy_cli_session(
             catalog_path=catalog_path,
@@ -501,6 +515,7 @@ def run_director_agent(
             max_validation_retries=max_validation_retries,
             check_files=check_files,
             stream_output=stream_output,
+            projection=projection,
         )
     )
 
@@ -561,6 +576,8 @@ def audit_exported_plan(
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     check_files: bool = True,
     agy_bin: str = "agy",
+    projection: OutputProjection | None = None,
+    cache_dir: Path | None = None,
 ) -> tuple[EditPlan, list[int]]:
     """Visually QA post-export horizon-leveled contact sheets via `agy` and return (updated_plan, changed_1based_indices)."""
     from video_director.exporter import render_export_contact_sheets
@@ -569,10 +586,18 @@ def audit_exported_plan(
     resolved_agy = resolve_agy_bin(agy_bin, hint="Install the Antigravity CLI (`agy`) to run audit-export.")
 
     before_plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    eff_proj = projection or before_plan.projection
+    audit_plan = (
+        before_plan.model_copy(
+            update={"scenes": [sc for sc in before_plan.scenes if sc.media_type in ("video_360", "photo_360")]}
+        )
+        if eff_proj == "360"
+        else before_plan
+    )
     sheets = sorted(exports_dir.glob("export_contact_sheet*.jpg"))
     if not sheets:
-        clips = [exports_dir / f"{i:02d}_{safe_slug(sc.id)}.mp4" for i, sc in enumerate(before_plan.scenes, start=1)]
-        sheets = render_export_contact_sheets(before_plan, clips, output_dir=exports_dir)
+        clips = [exports_dir / f"{i:02d}_{safe_slug(sc.id)}.mp4" for i, sc in enumerate(audit_plan.scenes, start=1)]
+        sheets = render_export_contact_sheets(audit_plan, clips, output_dir=exports_dir, projection=eff_proj)
     if not sheets:
         raise FileNotFoundError(
             f"No exported clips or export_contact_sheet*.jpg found in {exports_dir}. Run `export-clips` first."
@@ -581,13 +606,29 @@ def audit_exported_plan(
     sheet_paths = ", ".join(str(p) for p in sheets)
     source_dir = Path(before_plan.source_dir).resolve()
     add_dirs = [source_dir] if source_dir.exists() else []
+    proj_note = (
+        "- **Export projection:** `360` (tiles show the forward `yaw=0°` center view of each recentered 360° clip; "
+        "fix off-subject framing by adjusting `yaw` keyframes or `start`/`end` trims — leave `pitch` at `0.0` so the "
+        "360° horizon stays level).\n"
+        if eff_proj == "360"
+        else ""
+    )
+    if cache_dir is not None:
+        stitch_cache_dir = cache_dir
+    elif (exports_dir / ".stitch_cache").exists():
+        stitch_cache_dir = exports_dir / ".stitch_cache"
+    elif (exports_dir.parent / ".stitch_cache").exists():
+        stitch_cache_dir = exports_dir.parent / ".stitch_cache"
+    else:
+        stitch_cache_dir = exports_dir / ".stitch_cache"
 
     audit_prompt = (
         f"Read `.agents/skills/director/references/export_audit.md` and audit the actual horizon-leveled "
         f"(`flow-state`) post-export contact sheet(s): {sheet_paths}.\n\n"
         f"- **EditPlan to update with `edit_file`:** `{plan_path}`\n"
+        f"{proj_note}"
         f"- **Cached `flow-state` equirectangulars (use these, NOT raw `.insv`/`.lrv`, if you need `peek-clip`):** "
-        f"`{exports_dir / '.stitch_cache'}`\n\n"
+        f"`{stitch_cache_dir}`\n\n"
         f"Apply targeted fixes with `edit_file` for any defective Start/End tiles, or confirm all scenes look good."
     )
 

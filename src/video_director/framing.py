@@ -148,6 +148,82 @@ def project_equirect_fast(
     )
 
 
+def shift_equirect_yaw(
+    src_frame: np.ndarray,
+    yaw_deg: float,
+    out_w: int,
+    out_h: int,
+) -> np.ndarray:
+    """Resize and recenter an equirectangular frame horizontally so *yaw_deg* sits at center (yaw=0°).
+
+    Uses an exact sub-pixel circular horizontal wrap with zero vertical resampling distortion,
+    preserving FlowState's gravity-leveled horizon across the ±180° seam.
+    """
+    src_h, src_w = src_frame.shape[:2]
+    if src_w != out_w or src_h != out_h:
+        interp = cv2.INTER_AREA if (out_w < src_w or out_h < src_h) else cv2.INTER_LINEAR
+        frame = cv2.resize(src_frame, (out_w, out_h), interpolation=interp)
+    else:
+        frame = src_frame
+
+    norm_yaw = yaw_deg % 360.0
+    if norm_yaw < 1e-4 or (360.0 - norm_yaw) < 1e-4:
+        return frame
+
+    shift_px = (norm_yaw / 360.0) * out_w
+    k = int(math.floor(shift_px)) % out_w
+    frac = shift_px - math.floor(shift_px)
+    shifted_a = np.roll(frame, -k, axis=1)
+    if frac < 1e-4:
+        return np.ascontiguousarray(shifted_a)
+    shifted_b = np.roll(frame, -(k + 1), axis=1)
+    return cv2.addWeighted(shifted_a, 1.0 - frac, shifted_b, frac, 0.0)
+
+
+def dual_fisheye_to_equirect(
+    src_frame: np.ndarray,
+    out_w: int,
+    out_h: int,
+    yaw_deg: float = 0.0,
+    lens_fov_deg: float = 195.0,
+) -> np.ndarray:
+    """Convert a dual-fisheye side-by-side 360° image into a 2:1 equirectangular image centered on *yaw_deg*."""
+    src_h, src_w = src_frame.shape[:2]
+    u = np.arange(out_w, dtype=np.float32)
+    v = np.arange(out_h, dtype=np.float32)
+    uu, vv = np.meshgrid(u, v)
+
+    lon = ((uu / max(1, out_w - 1)) - 0.5) * (2.0 * np.pi) + np.deg2rad(yaw_deg)
+    lat = (0.5 - (vv / max(1, out_h - 1))) * np.pi
+
+    cos_lat = np.cos(lat)
+    wx = cos_lat * np.sin(lon)
+    wy = np.sin(lat)
+    wz = cos_lat * np.cos(lon)
+
+    half_w = src_w * 0.5
+    radius = min(half_w * 0.5, src_h * 0.5) * 0.98
+    lens_half_rad = np.deg2rad(lens_fov_deg * 0.5)
+
+    front_mask = wz >= 0.0
+
+    theta_f = np.arccos(np.clip(wz, -1.0, 1.0))
+    phi_f = np.arctan2(-wy, wx)
+    r_f = (theta_f / lens_half_rad) * radius
+    fx = (half_w * 0.5) + r_f * np.cos(phi_f)
+    fy = (src_h * 0.5) + r_f * np.sin(phi_f)
+
+    theta_b = np.arccos(np.clip(-wz, -1.0, 1.0))
+    phi_b = np.arctan2(-wy, -wx)
+    r_b = (theta_b / lens_half_rad) * radius
+    bx = (half_w * 1.5) + r_b * np.cos(phi_b)
+    by = (src_h * 0.5) + r_b * np.sin(phi_b)
+
+    map_x = np.where(front_mask, fx, bx).astype(np.float32)
+    map_y = np.where(front_mask, fy, by).astype(np.float32)
+    return cv2.remap(src_frame, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+
+
 def apply_headroom_bias(
     pitch: float,
     fov: float,
@@ -454,9 +530,17 @@ def has_animated_keyframes(scene: PlannedScene) -> bool:
         return False
     first = scene.keyframes[0]
     return any(
-        abs(k.yaw - first.yaw) > 0.25 or abs(k.pitch - first.pitch) > 0.25 or abs(k.fov - first.fov) > 0.25
+        abs(_wrap_deg(k.yaw - first.yaw)) > 0.25 or abs(k.pitch - first.pitch) > 0.25 or abs(k.fov - first.fov) > 0.25
         for k in scene.keyframes[1:]
     )
+
+
+def has_animated_yaw(scene: PlannedScene) -> bool:
+    """Return True if *scene* has 2+ keyframes with changing yaw (> 0.25 deg)."""
+    if len(scene.keyframes) < 2:
+        return False
+    first = scene.keyframes[0]
+    return any(abs(_wrap_deg(k.yaw - first.yaw)) > 0.25 for k in scene.keyframes[1:])
 
 
 def smooth_yaw_jitter_series(

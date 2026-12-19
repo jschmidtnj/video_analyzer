@@ -12,15 +12,17 @@ from rich.console import Console
 from rich.table import Table
 
 from video_director.catalog import (
+    MEDIA_TYPES_360,
     MediaCatalog,
     build_catalog,
     build_catalog_index,
+    filter_catalog_360,
     format_inspected_clips,
     inspect_catalog_clips,
     search_catalog_entries,
     serialize_catalog_index,
 )
-from video_director.schemas import EditPlan, resolve_resolution
+from video_director.schemas import EditPlan, OutputProjection, resolve_resolution
 
 DEFAULT_DIRECTOR_MODEL = "gemini-4-neon"
 DEFAULT_THINKING_LEVEL = "medium"
@@ -52,9 +54,19 @@ def cmd_build_catalog(
         dir_okay=False,
         help="Optional newline-delimited file of clip filenames/stems/globs to exclude (defaults to <media_dir>/denylist.txt).",
     ),
+    only_360: bool = typer.Option(
+        False,
+        "--only-360",
+        help="Include only 360° media (`video_360`, `photo_360`) and filter out flat clips.",
+    ),
 ) -> None:
     """Compile all *_analysis.json files into catalog.json + compact catalog_index.json."""
-    catalog = build_catalog(media_dir, max_objects_per_segment=max_objects, denylist_path=denylist)
+    catalog = build_catalog(
+        media_dir,
+        max_objects_per_segment=max_objects,
+        denylist_path=denylist,
+        only_360=only_360,
+    )
     index = build_catalog_index(catalog)
     idx_path = index_output or output.with_name(f"{output.stem}_index.json")
 
@@ -135,7 +147,17 @@ def cmd_plan_edit(
         min=10,
         help="Optional target total video duration in seconds (omit to let --prompt specify a duration or range).",
     ),
-    aspect_ratio: str = typer.Option("16:9", "--aspect-ratio", "-a", help="Output aspect ratio (16:9, 9:16, 1:1)."),
+    aspect_ratio: str = typer.Option(
+        "16:9",
+        "--aspect-ratio",
+        "-a",
+        help="Output aspect ratio (16:9, 9:16, 1:1; ignored/forced to 2:1 for --projection 360).",
+    ),
+    projection: str = typer.Option(
+        "flat",
+        "--projection",
+        help="Output projection: 'flat' (reframed rectilinear video, default) or '360' (2:1 equirectangular 360° video).",
+    ),
     project_name: str = typer.Option("video_recap", "--name", help="Short project name."),
     model: str = typer.Option(DEFAULT_DIRECTOR_MODEL, "--model", help="Director model name (default: gemini-4-neon)."),
     thinking_level: str = typer.Option(
@@ -157,17 +179,35 @@ def cmd_plan_edit(
 ) -> None:
     """Run the Director Agent via the official Google Antigravity Python SDK to generate edit_plan.json."""
     load_dotenv()
-    if aspect_ratio not in ("16:9", "9:16", "1:1"):
+    if projection not in ("flat", "360"):
+        raise typer.BadParameter("projection must be one of: flat, 360")
+    if projection == "360":
+        aspect_ratio = "2:1"
+    elif aspect_ratio not in ("16:9", "9:16", "1:1"):
         raise typer.BadParameter("aspect_ratio must be one of: 16:9, 9:16, 1:1")
     if runner not in ("sdk", "cli"):
         raise typer.BadParameter("runner must be one of: sdk, cli")
 
     if catalog_path is None:
         catalog_path = output.with_name("catalog.json")
-        catalog = build_catalog(media_dir)
+        catalog = build_catalog(media_dir, only_360=(projection == "360"))
         catalog_path.parent.mkdir(parents=True, exist_ok=True)
         catalog_path.write_text(catalog.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
         console.print(f"Built catalog [cyan]{catalog_path}[/cyan] ({catalog.clip_count} clips).")
+    elif projection == "360":
+        loaded_cat = MediaCatalog.model_validate_json(catalog_path.read_text(encoding="utf-8"))
+        if any(e.type not in MEDIA_TYPES_360 for e in loaded_cat.entries):
+            filtered = filter_catalog_360(loaded_cat)
+            filtered_path = output.with_name(f"{catalog_path.stem}_360.json")
+            filtered_path.parent.mkdir(parents=True, exist_ok=True)
+            filtered_path.write_text(filtered.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+            filtered_idx = filtered_path.with_name(f"{filtered_path.stem}_index.json")
+            filtered_idx.write_text(serialize_catalog_index(build_catalog_index(filtered)), encoding="utf-8")
+            catalog_path = filtered_path
+            console.print(
+                f"Filtered catalog for 360° mode -> [cyan]{catalog_path}[/cyan] "
+                f"({filtered.clip_count}/{loaded_cat.clip_count} 360° clips)."
+            )
 
     index_path = catalog_path.with_name(f"{catalog_path.stem}_index.json")
     if not index_path.exists():
@@ -189,6 +229,7 @@ def cmd_plan_edit(
         runner=runner,  # type: ignore[arg-type]
         previews_dir=previews_dir,
         enable_preview_qa=preview_qa,
+        projection=projection,  # type: ignore[arg-type]
     )
     console.print(
         f"\n[bold green]Edit plan ready:[/bold green] {output} "
@@ -247,7 +288,8 @@ def cmd_refine_edit(
 
 
 def _print_plan_table(plan: EditPlan) -> None:
-    table = Table(title=f"Edit Plan: {plan.project_name} ({plan.aspect_ratio}, {plan.total_duration:.1f}s)")
+    proj_tag = "360° 2:1" if plan.projection == "360" else plan.aspect_ratio
+    table = Table(title=f"Edit Plan: {plan.project_name} ({proj_tag}, {plan.total_duration:.1f}s)")
     table.add_column("#", justify="right")
     table.add_column("ID", style="cyan")
     table.add_column("Source")
@@ -265,25 +307,46 @@ def _print_plan_table(plan: EditPlan) -> None:
     console.print(table)
 
 
-def _parse_chat_export_args(raw_args: str, aspect_ratio: str) -> tuple[str, int | None, tuple[int, int] | None]:
-    """Parse `/export [fast|low|high|full] [720p|1080p|1440p|4k]` -> (seam_opt, stitch_width, res_override)."""
+def _parse_chat_export_options(
+    raw_args: str,
+    aspect_ratio: str,
+    default_projection: OutputProjection = "flat",
+) -> tuple[str, int | None, tuple[int, int] | None, OutputProjection | None]:
+    """Parse `/export [fast|low|high|full] [flat|360] [720p|1080p|1440p|4k|5.7k|8k]`."""
     tokens = raw_args.strip().lower().split()
     fidelity = "fast"
-    res_override: tuple[int, int] | None = None
+    proj_override: OutputProjection | None = None
+    res_token: str | None = None
 
     for tok in tokens:
         if tok in ("fast", "low"):
             fidelity = "fast"
         elif tok in ("high", "full"):
             fidelity = "high"
-        elif tok in ("720p", "1080p", "1440p", "4k"):
-            res_override = resolve_resolution(aspect_ratio, tok)  # type: ignore[arg-type]
+        elif tok in ("flat", "360"):
+            proj_override = tok  # type: ignore[assignment]
+        elif tok in ("720p", "1080p", "2k", "1440p", "4k", "5.7k", "8k"):
+            res_token = tok
         else:
-            raise ValueError(f"Unknown export option '{tok}'. Use: /export [fast|high] [720p|1080p|1440p|4k]")
+            raise ValueError(
+                f"Unknown export option '{tok}'. Use: /export [fast|high] [flat|360] [720p|1080p|1440p|4k|5.7k|8k]"
+            )
 
+    eff_proj: OutputProjection = proj_override or default_projection
+    res_override = (
+        resolve_resolution(aspect_ratio, res_token, projection=eff_proj)  # type: ignore[arg-type]
+        if res_token is not None
+        else None
+    )
     if fidelity == "high":
-        return "ai", None, res_override
-    return "dynamic", 5760, res_override
+        return "ai", None, res_override, proj_override
+    return "dynamic", 5760, res_override, proj_override
+
+
+def _parse_chat_export_args(raw_args: str, aspect_ratio: str) -> tuple[str, int | None, tuple[int, int] | None]:
+    """Parse `/export [fast|low|high|full] [720p|1080p|1440p|4k]` -> (seam_opt, stitch_width, res_override)."""
+    seam_opt, stitch_w, res_override, _proj = _parse_chat_export_options(raw_args, aspect_ratio)
+    return seam_opt, stitch_w, res_override
 
 
 @app.command("chat")
@@ -303,7 +366,14 @@ def cmd_chat(
     duration: int = typer.Option(
         180, "--duration", "-d", min=5, help="Target total duration in seconds for a new plan."
     ),
-    aspect_ratio: str = typer.Option("16:9", "--aspect-ratio", "-a", help="Target aspect ratio: 16:9, 9:16, or 1:1."),
+    aspect_ratio: str = typer.Option(
+        "16:9", "--aspect-ratio", "-a", help="Target aspect ratio: 16:9, 9:16, or 1:1 (2:1 when --projection 360)."
+    ),
+    projection: str = typer.Option(
+        "flat",
+        "--projection",
+        help="Output projection: 'flat' (default) or '360' (2:1 equirectangular 360° video).",
+    ),
     model: str = typer.Option(DEFAULT_DIRECTOR_MODEL, "--model", help="Director model name."),
     thinking_level: str = typer.Option(
         DEFAULT_THINKING_LEVEL, "--thinking-level", help="Thinking level (minimal, low, medium, high, xhigh)."
@@ -315,7 +385,11 @@ def cmd_chat(
 ) -> None:
     """Interactive terminal Director loop: plan/refine, preview rough cuts, and export fast or full fidelity."""
     load_dotenv()
-    if aspect_ratio not in ("16:9", "9:16", "1:1"):
+    if projection not in ("flat", "360"):
+        raise typer.BadParameter("projection must be one of: flat, 360")
+    if projection == "360":
+        aspect_ratio = "2:1"
+    elif aspect_ratio not in ("16:9", "9:16", "1:1"):
         raise typer.BadParameter("aspect_ratio must be one of: 16:9, 9:16, 1:1")
     if runner not in ("sdk", "cli"):
         raise typer.BadParameter("runner must be one of: sdk, cli")
@@ -325,37 +399,53 @@ def cmd_chat(
     index_file = cat_file.with_name(f"{cat_file.stem}_index.json")
     plan_file = plan_path or (run_dir / "edit_plan.json")
     previews_dir = plan_file.parent / "previews"
-    exports_dir = plan_file.parent / "exports"
+    exports_flat_dir = plan_file.parent / "exports"
+    exports_360_dir = exports_flat_dir / "360"
+    default_exports_dir = exports_360_dir if projection == "360" else exports_flat_dir
 
     if not cat_file.exists():
         console.print(f"Building catalog from [cyan]{media_dir}[/cyan] -> [cyan]{cat_file}[/cyan]...")
-        catalog = build_catalog(media_dir)
+        catalog = build_catalog(media_dir, only_360=(projection == "360"))
         cat_file.parent.mkdir(parents=True, exist_ok=True)
         cat_file.write_text(catalog.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
         index_file.write_text(serialize_catalog_index(build_catalog_index(catalog)), encoding="utf-8")
-        console.print(f"Indexed [bold]{len(catalog.clips)}[/bold] clips ({catalog.total_duration_sec:.1f}s).")
-    elif not index_file.exists():
-        loaded_cat = MediaCatalog.model_validate_json(cat_file.read_text(encoding="utf-8"))
-        index_file.write_text(serialize_catalog_index(build_catalog_index(loaded_cat)), encoding="utf-8")
+        console.print(f"Indexed [bold]{catalog.clip_count}[/bold] clips ({catalog.total_duration_sec:.1f}s).")
+    else:
+        if projection == "360":
+            loaded_cat = MediaCatalog.model_validate_json(cat_file.read_text(encoding="utf-8"))
+            if any(e.type not in MEDIA_TYPES_360 for e in loaded_cat.entries):
+                filtered = filter_catalog_360(loaded_cat)
+                cat_file = run_dir / f"{cat_file.stem}_360.json"
+                index_file = cat_file.with_name(f"{cat_file.stem}_index.json")
+                cat_file.parent.mkdir(parents=True, exist_ok=True)
+                cat_file.write_text(filtered.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+                index_file.write_text(serialize_catalog_index(build_catalog_index(filtered)), encoding="utf-8")
+                console.print(
+                    f"Filtered catalog for 360° mode -> [cyan]{cat_file}[/cyan] "
+                    f"({filtered.clip_count}/{loaded_cat.clip_count} 360° clips)."
+                )
+        if not index_file.exists():
+            loaded_cat = MediaCatalog.model_validate_json(cat_file.read_text(encoding="utf-8"))
+            index_file.write_text(serialize_catalog_index(build_catalog_index(loaded_cat)), encoding="utf-8")
 
     from video_director.director import run_director_agent, run_refine_agent
 
     def _print_help() -> None:
         console.print(
             "\n[bold]Commands:[/bold]\n"
-            "  [cyan]<feedback>[/cyan]                 Send natural-language edits to the Director Agent\n"
-            "  [cyan]/preview[/cyan]                   Render contact sheets + fast 480p rough_cut.mp4\n"
-            "  [cyan]/scenes[/cyan]                    Show the current edit plan scene table\n"
-            "  [cyan]/export fast [res][/cyan]         Export & stitch (5760 + dynamic seam; res: 720p|1080p|1440p|4k)\n"
-            "  [cyan]/export high [res][/cyan]         Export & stitch full fidelity (native 8K + ai seam)\n"
-            "  [cyan]/help[/cyan]                      Show this command list\n"
-            "  [cyan]/quit[/cyan]                      Exit interactive Director session\n"
+            "  [cyan]<feedback>[/cyan]                         Send natural-language edits to the Director Agent\n"
+            "  [cyan]/preview[/cyan]                           Render contact sheets + fast 480p rough_cut.mp4\n"
+            "  [cyan]/scenes[/cyan]                            Show the current edit plan scene table\n"
+            "  [cyan]/export fast [flat|360] [res][/cyan]      Export & stitch (5760 + dynamic seam; res: 720p..4k, or 4k/5.7k/8k for 360)\n"
+            "  [cyan]/export high [flat|360] [res][/cyan]      Export & stitch full fidelity (native 8K + ai seam)\n"
+            "  [cyan]/help[/cyan]                              Show this command list\n"
+            "  [cyan]/quit[/cyan]                              Exit interactive Director session\n"
         )
 
     console.print(f"\n[bold green]Interactive Video Director[/bold green] — project [bold]{project_name}[/bold]")
     console.print(f"  Plan:     [cyan]{plan_file}[/cyan]")
     console.print(f"  Previews: [cyan]{previews_dir}[/cyan]")
-    console.print(f"  Exports:  [cyan]{exports_dir}[/cyan]")
+    console.print(f"  Exports:  [cyan]{default_exports_dir}[/cyan] (360° -> [cyan]{exports_360_dir}[/cyan])")
     _print_help()
 
     if plan_file.exists():
@@ -383,6 +473,7 @@ def cmd_chat(
             runner=runner,  # type: ignore[arg-type]
             previews_dir=previews_dir,
             enable_preview_qa=True,
+            projection=projection,  # type: ignore[arg-type]
         )
         console.print(
             f"\n[bold green]Initial plan ready:[/bold green] {plan_file} "
@@ -427,27 +518,40 @@ def cmd_chat(
             plan = EditPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
             rest = user_input[len("/export") :].strip()
             try:
-                seam_opt, stitch_w, res_override = _parse_chat_export_args(rest, plan.aspect_ratio)
+                seam_opt, stitch_w, res_override, proj_override = _parse_chat_export_options(
+                    rest, plan.aspect_ratio, default_projection=plan.projection
+                )
             except ValueError as exc:
                 console.print(f"[bold red]{exc}[/bold red]")
                 continue
+            eff_proj = proj_override or plan.projection
+            target_exports_dir = exports_360_dir if eff_proj == "360" else exports_flat_dir
+            shared_cache = exports_flat_dir / ".stitch_cache"
             mode_desc = (
-                f"full fidelity (native + {seam_opt})" if stitch_w is None else f"fast ({stitch_w} + {seam_opt})"
+                f"{eff_proj} full fidelity (native + {seam_opt})"
+                if stitch_w is None
+                else f"{eff_proj} fast ({stitch_w} + {seam_opt})"
             )
             console.print(
-                f"Exporting [bold]{len(plan.scenes)}[/bold] clips in {mode_desc} -> [cyan]{exports_dir}[/cyan]..."
+                f"Exporting [bold]{len(plan.scenes)}[/bold] clips in {mode_desc} -> [cyan]{target_exports_dir}[/cyan]..."
             )
-            res = export_editor_bundle(
-                plan=plan,
-                output_dir=exports_dir,
-                stitcher=Insta360RsStitcher(stitching_optimization=seam_opt, width=stitch_w),
-                stitch_final=True,
-                skip_existing=False,
-                workers=workers,
-                resolution_override=res_override,
-                remote_fetcher=DriveMediaFetcher.from_env(),
-            )
-            console.print(f"[bold green]Export complete:[/bold green] {res.stitched_path or exports_dir}")
+            try:
+                res = export_editor_bundle(
+                    plan=plan,
+                    output_dir=target_exports_dir,
+                    stitcher=Insta360RsStitcher(stitching_optimization=seam_opt, width=stitch_w),
+                    cache_dir=shared_cache,
+                    stitch_final=True,
+                    skip_existing=False,
+                    workers=workers,
+                    resolution_override=res_override,
+                    projection_override=proj_override,
+                    remote_fetcher=DriveMediaFetcher.from_env(),
+                )
+            except ValueError as exc:
+                console.print(f"[bold red]{exc}[/bold red]")
+                continue
+            console.print(f"[bold green]Export complete:[/bold green] {res.stitched_path or target_exports_dir}")
             console.print(f"  Manifest:   [cyan]{res.manifest_path}[/cyan]")
             console.print(f"  Storyboard: [cyan]{res.storyboard_path}[/cyan]")
             continue
@@ -620,10 +724,38 @@ def cmd_peek_clip(
         console.print(f"Wrote 360° compass -> [green]{out}[/green]")
 
 
+def _default_export_dir(plan_path: Path, projection: OutputProjection) -> Path:
+    """Return the default export directory next to *plan_path* (`exports/360` for 360°, `exports` for flat)."""
+    exports_root = plan_path.parent / "exports"
+    return (exports_root / "360") if projection == "360" else exports_root
+
+
+def _resolve_export_cache_dir(
+    plan_path: Path,
+    output_dir: Path,
+    projection: OutputProjection,
+    cache_dir: Path | None,
+) -> Path | None:
+    """Share `exports/.stitch_cache` across flat (`exports/`) and 360° (`exports/360/`) exports."""
+    if cache_dir is not None or projection != "360":
+        return cache_dir
+    if output_dir.name == "360" and output_dir.parent.name == "exports":
+        return output_dir.parent / ".stitch_cache"
+    sibling_cache = plan_path.parent / "exports" / ".stitch_cache"
+    if sibling_cache.exists() and sibling_cache.resolve() != (output_dir / ".stitch_cache").resolve():
+        return sibling_cache
+    return None
+
+
 @app.command("export-clips")
 def cmd_export_clips(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
-    output_dir: Path = typer.Option(Path("exports"), "--output-dir", "-o", help="Editor export bundle directory."),
+    output_dir: Path | None = typer.Option(
+        None,
+        "--output-dir",
+        "-o",
+        help="Editor export bundle directory (defaults to `<plan_dir>/exports/360` for 360°, or `<plan_dir>/exports` for flat).",
+    ),
     insta360_bin: str = typer.Option("insta360-rs", "--insta360-bin", help="Path to insta360-rs binary."),
     ffmpeg_bin: str = typer.Option("ffmpeg", "--ffmpeg-bin", help="Path to ffmpeg binary."),
     backend: str = typer.Option(
@@ -639,7 +771,7 @@ def cmd_export_clips(
     video_codec: str = typer.Option(
         "h264_videotoolbox",
         "--video-codec",
-        help="FFmpeg H.264 encoder (h264_videotoolbox or libx264; auto-falls back to libx264 if unavailable).",
+        help="FFmpeg encoder (h264_videotoolbox, libx264, hevc_videotoolbox, libx265; auto-upgrades to HEVC above 4K width and falls back to software if hardware is unavailable).",
     ),
     stitch_width: int = typer.Option(
         0,
@@ -647,11 +779,21 @@ def cmd_export_clips(
         min=0,
         help="Equirectangular width for insta360-rs (0 = native full resolution for highest quality; e.g. 5760 for faster exports).",
     ),
+    projection: str | None = typer.Option(
+        None,
+        "--projection",
+        help="Override output projection: 'flat' (reframed rectilinear) or '360' (2:1 equirectangular with Spatial Media V1 metadata). Defaults to the edit plan's projection.",
+    ),
+    lock_scene_yaw: bool = typer.Option(
+        False,
+        "--lock-scene-yaw",
+        help="In 360° export mode, lock each scene to its initial/primary yaw angle instead of smoothly following multi-keyframe yaw pans.",
+    ),
     resolution: str | None = typer.Option(
         None,
         "--resolution",
         "-r",
-        help="Output resolution preset: 720p, 1080p, 1440p, or 4k (defaults to the edit plan's resolution, 1080p).",
+        help="Output resolution preset: 720p, 1080p, 1440p, 4k (flat) or 1080p, 1440p, 4k, 5.7k, 8k (360°; defaults to 4k = 3840x1920).",
     ),
     cache_dir: Path | None = typer.Option(None, "--cache-dir", help="Cache directory for stitched equirectangulars."),
     stitch: bool = typer.Option(False, "--stitch", help="Also concatenate all exported clips into one stitched MP4."),
@@ -687,17 +829,24 @@ def cmd_export_clips(
         False, "--dry-run", help="Print commands & generate manifest/storyboard without rendering."
     ),
 ) -> None:
-    """Final export: stitch .insv with insta360-rs, reframe with FFmpeg, and build the editor export data bundle."""
+    """Final export: stitch .insv with insta360-rs, reframe/recenter with FFmpeg, and build the editor export data bundle."""
     load_dotenv()
+    if projection is not None and projection not in ("flat", "360"):
+        raise typer.BadParameter("projection must be one of: flat, 360")
     from video_director.exporter import export_editor_bundle
     from video_director.remote import DriveMediaFetcher
     from video_director.stitcher import Insta360RsStitcher
 
     plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    eff_proj: OutputProjection = projection or plan.projection  # type: ignore[assignment]
+    resolved_out_dir = output_dir or _default_export_dir(plan_path, eff_proj)
+    resolved_cache_dir = _resolve_export_cache_dir(plan_path, resolved_out_dir, eff_proj, cache_dir)
+    if resolved_cache_dir is not None and cache_dir is None:
+        console.print(f"Using shared stitch cache: [cyan]{resolved_cache_dir}[/cyan]")
     res_override = None
     if resolution is not None:
         try:
-            res_override = resolve_resolution(plan.aspect_ratio, resolution)
+            res_override = resolve_resolution(plan.aspect_ratio, resolution, projection=eff_proj)
         except ValueError as exc:
             console.print(f"[bold red]{exc}[/bold red]")
             raise typer.Exit(code=2) from exc
@@ -711,15 +860,17 @@ def cmd_export_clips(
     fetcher = DriveMediaFetcher.from_env(folder_override=drive_folder)
     result = export_editor_bundle(
         plan=plan,
-        output_dir=output_dir,
+        output_dir=resolved_out_dir,
         stitcher=stitcher,
         ffmpeg_bin=ffmpeg_bin,
         video_codec=video_codec,
-        cache_dir=cache_dir,
+        cache_dir=resolved_cache_dir,
         stitch_final=stitch,
         skip_existing=skip_existing,
         workers=workers,
         resolution_override=res_override,
+        projection_override=projection,  # type: ignore[arg-type]
+        lock_scene_yaw=lock_scene_yaw,
         remote_fetcher=fetcher,
         cleanup_remote=not keep_remote_cache,
         dry_run=dry_run,
@@ -740,13 +891,15 @@ def cmd_export_clips(
     if audit and not dry_run:
         _run_post_export_audit(
             plan_path=plan_path,
-            exports_dir=output_dir,
+            exports_dir=resolved_out_dir,
             stitcher=stitcher,
             ffmpeg_bin=ffmpeg_bin,
             video_codec=video_codec,
-            cache_dir=cache_dir,
+            cache_dir=resolved_cache_dir,
             stitch_final=stitch,
             resolution_override=res_override,
+            projection_override=projection,  # type: ignore[arg-type]
+            lock_scene_yaw=lock_scene_yaw,
             remote_fetcher=fetcher,
             cleanup_remote=not keep_remote_cache,
             workers=workers,
@@ -766,6 +919,8 @@ def _run_post_export_audit(
     cache_dir: Path | None = None,
     stitch_final: bool = True,
     resolution_override: tuple[int, int] | None = None,
+    projection_override: OutputProjection | None = None,
+    lock_scene_yaw: bool = False,
     remote_fetcher=None,
     cleanup_remote: bool = True,
     workers: int = 3,
@@ -784,6 +939,8 @@ def _run_post_export_audit(
             exports_dir=exports_dir,
             model=model,
             thinking_level=thinking_level,
+            projection=projection_override,
+            cache_dir=cache_dir,
         )
         latest_plan = updated_plan
         if not changed:
@@ -821,6 +978,8 @@ def _run_post_export_audit(
             skip_existing=True,
             workers=workers,
             resolution_override=resolution_override,
+            projection_override=projection_override,
+            lock_scene_yaw=lock_scene_yaw,
             remote_fetcher=remote_fetcher,
             cleanup_remote=cleanup_remote,
         )
@@ -837,6 +996,8 @@ def _run_post_export_audit(
             skip_existing=True,
             workers=workers,
             resolution_override=resolution_override,
+            projection_override=projection_override,
+            lock_scene_yaw=lock_scene_yaw,
             remote_fetcher=remote_fetcher,
             cleanup_remote=cleanup_remote,
         )
@@ -847,11 +1008,11 @@ def _run_post_export_audit(
 @app.command("audit-export")
 def cmd_audit_export(
     plan_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Path to edit_plan.json."),
-    exports_dir: Path = typer.Option(
-        Path("exports"),
+    exports_dir: Path | None = typer.Option(
+        None,
         "--exports-dir",
         "-e",
-        help="Directory containing exported clips and export_contact_sheet*.jpg.",
+        help="Directory containing exported clips and export_contact_sheet*.jpg (defaults to `<plan_dir>/exports/360` for 360°, or `<plan_dir>/exports` for flat).",
     ),
     model: str = typer.Option(
         DEFAULT_DIRECTOR_MODEL, "--model", "-m", help="Director model for post-export visual QA."
@@ -864,18 +1025,38 @@ def cmd_audit_export(
         "--re-export/--no-re-export",
         help="Automatically re-export changed clips from .stitch_cache and re-stitch the movie.",
     ),
+    projection: str | None = typer.Option(
+        None,
+        "--projection",
+        help="Override projection when auditing/re-exporting ('flat' or '360'; defaults to the edit plan's projection).",
+    ),
+    lock_scene_yaw: bool = typer.Option(
+        False,
+        "--lock-scene-yaw",
+        help="In 360° export mode, lock each scene to its initial/primary yaw angle during re-export.",
+    ),
     workers: int = typer.Option(3, "--workers", "-j", min=1, max=8, help="Concurrent export workers for re-export."),
 ) -> None:
     """Visually QA horizon-leveled export_contact_sheet*.jpg, fix flagged scenes, and fast re-export from cache."""
     load_dotenv()
+    if projection is not None and projection not in ("flat", "360"):
+        raise typer.BadParameter("projection must be one of: flat, 360")
     from video_director.remote import DriveMediaFetcher
+
+    plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+    eff_proj: OutputProjection = projection or plan.projection  # type: ignore[assignment]
+    resolved_exports_dir = exports_dir or _default_export_dir(plan_path, eff_proj)
+    resolved_cache_dir = _resolve_export_cache_dir(plan_path, resolved_exports_dir, eff_proj, None)
 
     _run_post_export_audit(
         plan_path=plan_path,
-        exports_dir=exports_dir,
+        exports_dir=resolved_exports_dir,
         model=model,
         thinking_level=thinking_level,
         re_export=re_export,
+        cache_dir=resolved_cache_dir,
+        projection_override=projection,  # type: ignore[arg-type]
+        lock_scene_yaw=lock_scene_yaw,
         remote_fetcher=DriveMediaFetcher.from_env(),
         workers=workers,
     )

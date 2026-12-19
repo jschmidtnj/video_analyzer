@@ -16,9 +16,10 @@ This repository has two cleanly separated Python packages managed with
   Director & exporter. Builds a 2-tier catalog (`catalog.json` + compact
   `catalog_index.json`), plans/refines edits via Antigravity (`agy` CLI or
   `google-antigravity` SDK), renders fast `.lrv` contact sheets & 480p
-  `rough_cut.mp4`, and exports stabilized 16:9 / 9:16 / 1:1 clips + editor
-  export data (`manifest.json`, `storyboard.md`) + stitched MP4 via
-  `insta360-rs` + FFmpeg.
+  `rough_cut.mp4`, and exports stabilized flat (`16:9`/`9:16`/`1:1`) or 360°
+  equirectangular (`2:1` with Spatial Media V1 metadata) clips + editor export
+  data (`manifest.json`, `storyboard.md`) + stitched MP4 via `insta360-rs` +
+  FFmpeg.
 - **`.agents/skills/director/SKILL.md`** — Agent skill describing the end-to-end
   Director workflow.
 

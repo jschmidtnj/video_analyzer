@@ -49,4 +49,8 @@ both Start on the left and End on the right):
 - Keep `start` and `end` unchanged on scenes that only need a
   `yaw`/`pitch`/`fov` fix so `.stitch_cache` is reused (~5s/clip), but **do**
   trim `start`/`end` whenever a Start or End frame itself is bad.
+- When auditing a **360° equirectangular export** (`"projection": "360"`), each
+  tile shows the forward `yaw=0°` center view of the recentered 360° clip: fix
+  off-subject views by adjusting `yaw` keyframes or `start`/`end` trims, and
+  keep `pitch: 0.0` so the 360° horizon remains level.
 - Leave well-framed scenes completely untouched.

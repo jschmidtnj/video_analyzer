@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from video_analyzer.schemas import MediaType
 
+MEDIA_TYPES_360: frozenset[str] = frozenset({"video_360", "photo_360"})
+
 
 class CatalogObjectHint(BaseModel):
     """Compact object location hint to guide 360 reframing."""
@@ -253,10 +255,23 @@ def is_denylisted(filename: str, patterns: list[str]) -> bool:
     return False
 
 
+def filter_catalog_360(catalog: MediaCatalog) -> MediaCatalog:
+    """Return a copy of *catalog* containing only 360° entries (`video_360`, `photo_360`)."""
+    entries = [e for e in catalog.entries if e.type in MEDIA_TYPES_360]
+    total_dur = round(sum(e.duration or 0.0 for e in entries), 2)
+    return MediaCatalog(
+        source_dir=catalog.source_dir,
+        clip_count=len(entries),
+        total_duration_sec=total_dur,
+        entries=entries,
+    )
+
+
 def build_catalog(
     media_dir: Path,
     max_objects_per_segment: int = 4,
     denylist_path: Path | None = None,
+    only_360: bool = False,
 ) -> MediaCatalog:
     """Scan *media_dir* for *_analysis.json files and compile a compact MediaCatalog."""
     json_files = sorted(media_dir.glob("*_analysis.json"))
@@ -266,6 +281,8 @@ def build_catalog(
     for jf in json_files:
         raw: dict[str, Any] = json.loads(jf.read_text(encoding="utf-8"))
         if deny_patterns and is_denylisted(raw["file"], deny_patterns):
+            continue
+        if only_360 and raw.get("type") not in MEDIA_TYPES_360:
             continue
 
         segments: list[CatalogSegment] = []

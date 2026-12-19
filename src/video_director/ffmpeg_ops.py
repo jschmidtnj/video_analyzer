@@ -9,7 +9,7 @@ from pathlib import Path
 
 import av
 
-from video_director.schemas import CameraKeyframe, PlannedScene
+from video_director.schemas import CameraKeyframe, OutputProjection, PlannedScene
 
 UNDERWATER_COLOR_FILTER = (
     "colorbalance=rs=0.14:gs=-0.03:bs=-0.10:rm=0.10:gm=-0.02:bm=-0.08,eq=contrast=1.06:saturation=1.10"
@@ -20,19 +20,44 @@ BACKLIT_COLOR_FILTER = (
 )
 
 
+_HW_FALLBACK_CODECS: dict[str, str] = {
+    "h264_videotoolbox": "libx264",
+    "hevc_videotoolbox": "libx265",
+}
+
+
+def select_video_codec(video_codec: str, resolution: tuple[int, int]) -> str:
+    """Upgrade H.264 to HEVC automatically when width exceeds 4096px (e.g. 5.7K/8K 360°)."""
+    if resolution[0] > 4096:
+        if video_codec == "h264_videotoolbox":
+            return "hevc_videotoolbox"
+        if video_codec == "libx264":
+            return "libx265"
+    return video_codec
+
+
 def encode_args(video_codec: str, resolution: tuple[int, int] = (1920, 1080)) -> list[str]:
-    """Return H.264 video encoding flags tuned for resolution and hardware/software codec."""
-    if video_codec == "h264_videotoolbox":
-        pixels = resolution[0] * resolution[1]
+    """Return H.264 or HEVC video encoding flags tuned for resolution and hardware/software codec."""
+    pixels = resolution[0] * resolution[1]
+    if video_codec in ("h264_videotoolbox", "hevc_videotoolbox"):
         if pixels <= 1280 * 720:
             bitrate = "8M"
         elif pixels <= 1920 * 1080:
             bitrate = "14M"
         elif pixels <= 2560 * 1440:
             bitrate = "24M"
-        else:
+        elif pixels <= 4096 * 2160:
             bitrate = "40M"
-        return ["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-pix_fmt", "yuv420p"]
+        elif pixels <= 5760 * 2880:
+            bitrate = "65M"
+        else:
+            bitrate = "100M"
+        args = ["-c:v", video_codec, "-b:v", bitrate, "-pix_fmt", "yuv420p"]
+        if video_codec == "hevc_videotoolbox":
+            args.extend(["-tag:v", "hvc1"])
+        return args
+    if video_codec == "libx265":
+        return ["-c:v", "libx265", "-preset", "medium", "-crf", "20", "-tag:v", "hvc1", "-pix_fmt", "yuv420p"]
     return ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
 
 
@@ -40,11 +65,12 @@ def run_ffmpeg_with_fallback(
     build_cmd: Callable[[str], list[str]],
     video_codec: str,
 ) -> list[str]:
-    """Run an FFmpeg command, falling back from h264_videotoolbox to libx264 if unavailable."""
+    """Run an FFmpeg command, falling back from VideoToolbox hardware encoders to software equivalents."""
     cmd = build_cmd(video_codec)
     proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 and video_codec == "h264_videotoolbox":
-        cmd = build_cmd("libx264")
+    fallback = _HW_FALLBACK_CODECS.get(video_codec)
+    if proc.returncode != 0 and fallback is not None:
+        cmd = build_cmd(fallback)
         subprocess.run(cmd, check=True)
         return cmd
     if proc.returncode != 0:
@@ -56,10 +82,11 @@ def run_piped_with_fallback(
     run_once: Callable[[str], tuple[int, list[str], str]],
     video_codec: str,
 ) -> list[str]:
-    """Run a raw-frame piped FFmpeg encoder, falling back from h264_videotoolbox to libx264."""
+    """Run a raw-frame piped FFmpeg encoder, falling back from VideoToolbox hardware encoders to software equivalents."""
     rc, cmd, err = run_once(video_codec)
-    if rc != 0 and video_codec == "h264_videotoolbox":
-        rc, cmd, err = run_once("libx264")
+    fallback = _HW_FALLBACK_CODECS.get(video_codec)
+    if rc != 0 and fallback is not None:
+        rc, cmd, err = run_once(fallback)
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd, stderr=err)
     return cmd
@@ -126,6 +153,23 @@ def build_ffmpeg_v360_filter(
     )
 
 
+def build_ffmpeg_v360_equirect_filter(
+    kf: CameraKeyframe,
+    width: int,
+    height: int,
+    roll_deg: float = 0.0,
+    recenter_pitch: bool = False,
+) -> str:
+    """Build an FFmpeg `v360` filter string to recenter equirectangular 360° video onto `kf.yaw`.
+
+    Keeps `pitch=0` by default so FlowState's gravity-leveled horizon remains level in YouTube 360°
+    and VR headsets.
+    """
+    pitch = kf.pitch if recenter_pitch else 0.0
+    roll_part = f":roll={roll_deg:.2f}" if abs(roll_deg) > 1e-3 else ""
+    return f"v360=input=e:output=e:interp=cubic:w={width}:h={height}:yaw={kf.yaw:.2f}:pitch={pitch:.2f}{roll_part}"
+
+
 def build_ffmpeg_clip_command(
     scene: PlannedScene,
     input_path: Path,
@@ -138,19 +182,32 @@ def build_ffmpeg_clip_command(
     rotate_180: bool = False,
     roll_deg: float = 0.0,
     deshake: bool = False,
+    projection: OutputProjection = "flat",
+    recenter_pitch: bool = False,
 ) -> list[str]:
-    """Build an FFmpeg command to export an editor-ready H.264/AAC MP4 clip."""
+    """Build an FFmpeg command to export an editor-ready MP4 clip (flat or 360° equirectangular)."""
     width, height = resolution
     kf = scene.keyframes[0] if scene.keyframes else CameraKeyframe(t=0.0)
     enc = encode_args(video_codec, resolution)
+    is_360_out = projection == "360"
+    grade_vf = color_grade_filter(scene)
+
+    if is_360_out and scene.media_type in ("video_flat", "photo_flat"):
+        raise ValueError(
+            f"Scene '{scene.id}' has media_type='{scene.media_type}', which is unsupported in 360° export "
+            "(only `video_360` and `photo_360` are supported)."
+        )
 
     if scene.media_type == "video_360":
-        vf = build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg)
+        vf = (
+            build_ffmpeg_v360_equirect_filter(kf, width, height, roll_deg=roll_deg, recenter_pitch=recenter_pitch)
+            if is_360_out
+            else build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg)
+        )
         if rotate_180:
             vf = f"hflip,vflip,{vf}"
-        if deshake:
+        if deshake and not is_360_out:
             vf = f"{vf},deshake=rx=16:ry=16:edge=mirror"
-        grade_vf = color_grade_filter(scene)
         if grade_vf:
             vf = f"{vf},{grade_vf}"
         cmd = [ffmpeg_bin, "-y"]
@@ -180,6 +237,7 @@ def build_ffmpeg_clip_command(
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
     )
     if scene.media_type == "video_flat":
+        vf = f"{scale_pad},{grade_vf}" if grade_vf else scale_pad
         return [
             ffmpeg_bin,
             "-y",
@@ -190,7 +248,7 @@ def build_ffmpeg_clip_command(
             "-i",
             str(input_path),
             "-vf",
-            scale_pad,
+            vf,
             "-r",
             f"{fps:.3f}",
             *enc,
@@ -203,9 +261,16 @@ def build_ffmpeg_clip_command(
             str(output_path),
         ]
 
-    vf = (
-        build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg) if scene.media_type == "photo_360" else scale_pad
-    )
+    if scene.media_type == "photo_360":
+        vf = (
+            build_ffmpeg_v360_equirect_filter(kf, width, height, roll_deg=roll_deg, recenter_pitch=recenter_pitch)
+            if is_360_out
+            else build_ffmpeg_v360_filter(kf, width, height, roll_deg=roll_deg)
+        )
+    else:
+        vf = scale_pad
+    if grade_vf:
+        vf = f"{vf},{grade_vf}"
     return [
         ffmpeg_bin,
         "-y",

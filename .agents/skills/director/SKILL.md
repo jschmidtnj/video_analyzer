@@ -78,9 +78,17 @@ Plan, preview, refine, and export a video edit from analyzed media
    ```
    - Writes numbered `.mp4` clips, `manifest.json`, `storyboard.md`,
      `export_contact_sheet*.jpg` (for post-stabilization framing audit), and
-     `<project>_stitched.mp4`.
+     `<project>_stitched.mp4` (or `<project>_360_stitched.mp4` in 360° mode).
    - Defaults to highest quality (`flow-state`, `ai` seam optimization, native
      full-res, `1080p`; override with `--resolution 720p|1080p|1440p|4k`).
+   - **360° equirectangular export (YouTube 360° / VR / 360° editors):** Plan
+     with `--projection 360` or export any plan with `--projection 360` (and
+     optional `--resolution 4k|5.7k|8k`, `--lock-scene-yaw`). Defaults output to
+     `<plan_dir>/exports/360/` sharing `<plan_dir>/exports/.stitch_cache` with
+     flat exports, auto-skips any flat scenes when overriding a mixed flat plan,
+     recenters each scene onto its planned `yaw` angle(s) with a level horizon,
+     auto-upgrades to HEVC (`hvc1`) above 4K width, and embeds Google Spatial
+     Media V1 (`GSpherical`) MP4 metadata on every clip and the stitched video.
    - For faster exports, pass
      `--stitch-width 5760 --stitching-optimization dynamic`. Verify
      `<project>_stitched.mp4` with `ffprobe` and run post-export visual QA on

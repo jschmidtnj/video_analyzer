@@ -578,6 +578,7 @@ def audit_exported_plan(
     agy_bin: str = "agy",
     projection: OutputProjection | None = None,
     cache_dir: Path | None = None,
+    only_scenes: list[str] | None = None,
 ) -> tuple[EditPlan, list[int]]:
     """Visually QA post-export horizon-leveled contact sheets via `agy` and return (updated_plan, changed_1based_indices)."""
     from video_director.exporter import render_export_contact_sheets
@@ -613,6 +614,20 @@ def audit_exported_plan(
         if eff_proj == "360"
         else ""
     )
+    scope_note = ""
+    if only_scenes:
+        wanted = {tok.strip().lower() for item in only_scenes for tok in item.split(",") if tok.strip()}
+        matched_labels = [
+            f"#{i:02d} `{sc.id}`"
+            for i, sc in enumerate(before_plan.scenes, start=1)
+            if str(i) in wanted or f"{i:02d}" in wanted or sc.id.lower() in wanted
+        ]
+        if not matched_labels:
+            raise ValueError(f"No scenes in {plan_path} matched --scenes filter: {only_scenes}")
+        scope_note = (
+            f"- **Scope restriction:** ONLY audit and edit {', '.join(matched_labels)}. "
+            "Leave every other scene in `edit_plan.json` completely untouched.\n"
+        )
     if cache_dir is not None:
         stitch_cache_dir = cache_dir
     elif (exports_dir / ".stitch_cache").exists():
@@ -626,6 +641,7 @@ def audit_exported_plan(
         f"Read `.agents/skills/director/references/export_audit.md` and audit the actual horizon-leveled "
         f"(`flow-state`) post-export contact sheet(s): {sheet_paths}.\n\n"
         f"- **EditPlan to update with `edit_file`:** `{plan_path}`\n"
+        f"{scope_note}"
         f"{proj_note}"
         f"- **Cached `flow-state` equirectangulars (use these, NOT raw `.insv`/`.lrv`, if you need `peek-clip`):** "
         f"`{stitch_cache_dir}`\n\n"

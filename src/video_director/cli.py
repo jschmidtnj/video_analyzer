@@ -929,6 +929,7 @@ def _run_post_export_audit(
     resolution_override: tuple[int, int] | None = None,
     projection_override: OutputProjection | None = None,
     lock_scene_yaw: bool = False,
+    only_scenes: list[str] | None = None,
     remote_fetcher=None,
     cleanup_remote: bool = True,
     workers: int = 3,
@@ -949,6 +950,7 @@ def _run_post_export_audit(
             thinking_level=thinking_level,
             projection=projection_override,
             cache_dir=cache_dir,
+            only_scenes=only_scenes,
         )
         latest_plan = updated_plan
         if not changed:
@@ -1043,6 +1045,12 @@ def cmd_audit_export(
         "--lock-scene-yaw",
         help="In 360° export mode, lock each scene to its initial/primary yaw angle during re-export.",
     ),
+    scenes: list[str] | None = typer.Option(
+        None,
+        "--scenes",
+        "-s",
+        help="Optional 1-based scene number(s) or scene ID(s) to audit exclusively (repeatable or comma-separated; leaves all other scenes untouched).",
+    ),
     workers: int = typer.Option(3, "--workers", "-j", min=1, max=8, help="Concurrent export workers for re-export."),
 ) -> None:
     """Visually QA horizon-leveled export_contact_sheet*.jpg, fix flagged scenes, and fast re-export from cache."""
@@ -1065,6 +1073,7 @@ def cmd_audit_export(
         cache_dir=resolved_cache_dir,
         projection_override=projection,  # type: ignore[arg-type]
         lock_scene_yaw=lock_scene_yaw,
+        only_scenes=scenes,
         remote_fetcher=DriveMediaFetcher.from_env(),
         workers=workers,
     )

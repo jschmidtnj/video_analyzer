@@ -37,9 +37,11 @@ both Start on the left and End on the right):
 
 ## Execution Rules
 
-- Do **not** run arbitrary shell commands or inspect source code—only read
+- Do **not** run arbitrary shell commands, shell variable assignments
+  (`VAR=...`), `mkdir`, chained commands, or source-code searches—only read
   `export_contact_sheet*.jpg` and `edit_plan.json`, optionally run
-  `video-director peek-clip` on the **gravity-leveled equirectangular in
+  `poetry run video-director peek-clip <equirect_path>@<sec> ... -o <exports_dir>`
+  directly on the **gravity-leveled equirectangular in
   `<exports_dir>/.stitch_cache/`** (never the raw `.insv`/`.lrv`, which is not
   `flow-state` leveled), and apply targeted fixes with `edit_file`.
 - For straight-down subjects, `flow-state` gravity leveling can place the

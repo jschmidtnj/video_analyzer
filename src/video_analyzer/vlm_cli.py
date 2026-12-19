@@ -153,7 +153,6 @@ class AgyCliAnalyzer:
             prompt = "\n".join(prompt_lines)
             cmd = [
                 self.agy_bin,
-                "--print",
                 "--output-format",
                 "json",
                 "--json-schema",
@@ -166,6 +165,7 @@ class AgyCliAnalyzer:
                 "--dangerously-skip-permissions",
                 "--add-dir",
                 str(tmp_dir),
+                "-p",
                 prompt,
             ]
 

@@ -969,22 +969,70 @@ def export_editor_bundle(
                 f"({'xfade' if uses_xfade else 'concat'}{excl_note}) -> {stitched_path.name}"
             )
             if uses_xfade:
+                # Opening dozens of 4K/5.7K/8K HEVC decoders simultaneously in a single xfade graph
+                # exhausts RAM and triggers OOM kills; stitch in bounded hierarchical chunks instead.
+                max_xfade_inputs = 8 if res[0] > 2560 else 16
 
-                def _build_xfade(codec: str) -> list[str]:
-                    return build_ffmpeg_xfade_command(
-                        clip_paths=stitch_clips,
-                        scenes=stitch_scenes,
-                        output_path=stitched_path,
-                        ffmpeg_bin=ffmpeg_exe,
-                        video_codec=codec,
-                        fps=plan.fps,
-                        resolution=res,
-                    )
+                def _run_xfade_pass(
+                    clips_in: list[Path],
+                    scenes_in: list[PlannedScene],
+                    out_file: Path,
+                    loudnorm: bool,
+                ) -> list[str]:
+                    def _build(codec: str) -> list[str]:
+                        return build_ffmpeg_xfade_command(
+                            clip_paths=clips_in,
+                            scenes=scenes_in,
+                            output_path=out_file,
+                            ffmpeg_bin=ffmpeg_exe,
+                            video_codec=codec,
+                            fps=plan.fps,
+                            resolution=res,
+                            apply_loudnorm=loudnorm,
+                        )
 
-                if dry_run:
-                    commands.append(_build_xfade(effective_codec))
+                    if dry_run:
+                        return _build(effective_codec)
+                    return _run_ffmpeg_with_fallback(_build, effective_codec)
+
+                if dry_run or len(stitch_clips) <= max_xfade_inputs:
+                    commands.append(_run_xfade_pass(stitch_clips, stitch_scenes, stitched_path, loudnorm=True))
                 else:
-                    commands.append(_run_ffmpeg_with_fallback(_build_xfade, effective_codec))
+                    chunk_dir = output_dir / ".xfade_chunks"
+                    chunk_dir.mkdir(parents=True, exist_ok=True)
+                    try:
+                        cur_clips = list(stitch_clips)
+                        cur_scenes = list(stitch_scenes)
+                        stage = 0
+                        while len(cur_clips) > max_xfade_inputs:
+                            stage += 1
+                            next_clips: list[Path] = []
+                            next_scenes: list[PlannedScene] = []
+                            n_chunks = math.ceil(len(cur_clips) / max_xfade_inputs)
+                            for c_idx in range(n_chunks):
+                                lo = c_idx * max_xfade_inputs
+                                hi = min(len(cur_clips), lo + max_xfade_inputs)
+                                sub_clips = cur_clips[lo:hi]
+                                sub_scenes = cur_scenes[lo:hi]
+                                if len(sub_clips) == 1:
+                                    next_clips.append(sub_clips[0])
+                                    next_scenes.append(sub_scenes[0])
+                                    continue
+                                chunk_out = chunk_dir / f"stage{stage:02d}_chunk{c_idx + 1:02d}.mp4"
+                                _log(
+                                    f"[stitch] Stage {stage} chunk {c_idx + 1}/{n_chunks} "
+                                    f"({len(sub_clips)} clips) -> {chunk_out.name}"
+                                )
+                                commands.append(_run_xfade_pass(sub_clips, sub_scenes, chunk_out, loudnorm=False))
+                                next_clips.append(chunk_out)
+                                next_scenes.append(sub_scenes[0])
+                            cur_clips = next_clips
+                            cur_scenes = next_scenes
+
+                        _log(f"[stitch] Final xfade pass ({len(cur_clips)} chunks) -> {stitched_path.name}")
+                        commands.append(_run_xfade_pass(cur_clips, cur_scenes, stitched_path, loudnorm=True))
+                    finally:
+                        shutil.rmtree(chunk_dir, ignore_errors=True)
             else:
                 concat_list = output_dir / "concat.txt"
                 concat_list.write_text("\n".join(f"file '{p.name}'" for p in stitch_clips) + "\n", encoding="utf-8")

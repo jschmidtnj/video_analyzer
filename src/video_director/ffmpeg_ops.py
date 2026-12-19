@@ -69,7 +69,8 @@ def run_ffmpeg_with_fallback(
     cmd = build_cmd(video_codec)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     fallback = _HW_FALLBACK_CODECS.get(video_codec)
-    if proc.returncode != 0 and fallback is not None:
+    # Only fall back on positive exit codes (encoder unavailable/error), never on OS signals like SIGKILL (-9).
+    if proc.returncode > 0 and fallback is not None:
         cmd = build_cmd(fallback)
         subprocess.run(cmd, check=True)
         return cmd
@@ -85,7 +86,7 @@ def run_piped_with_fallback(
     """Run a raw-frame piped FFmpeg encoder, falling back from VideoToolbox hardware encoders to software equivalents."""
     rc, cmd, err = run_once(video_codec)
     fallback = _HW_FALLBACK_CODECS.get(video_codec)
-    if rc != 0 and fallback is not None:
+    if rc > 0 and fallback is not None:
         rc, cmd, err = run_once(fallback)
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd, stderr=err)
@@ -311,6 +312,7 @@ def build_ffmpeg_xfade_command(
     transition_sec: float = 0.5,
     fps: float = 30.0,
     resolution: tuple[int, int] = (1920, 1080),
+    apply_loudnorm: bool = True,
 ) -> list[str]:
     """Build an FFmpeg xfade + acrossfade filtergraph command with frame-locked A/V durations."""
     cmd = [ffmpeg_bin, "-y"]
@@ -349,7 +351,11 @@ def build_ffmpeg_xfade_command(
         cur_v, cur_a = next_v, next_a
         running_dur = offset + actual_durs[i]
 
-    a_filters.append(f"[{cur_a}]loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
+    if apply_loudnorm:
+        a_filters.append(f"[{cur_a}]loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
+        audio_map = "[aout]"
+    else:
+        audio_map = f"[{cur_a}]"
     cmd.extend(
         [
             "-filter_complex",
@@ -357,7 +363,7 @@ def build_ffmpeg_xfade_command(
             "-map",
             f"[{cur_v}]",
             "-map",
-            "[aout]",
+            audio_map,
             *encode_args(video_codec, resolution),
             "-c:a",
             "aac",
